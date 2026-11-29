@@ -19,7 +19,7 @@ final class ContactFacePatch {
     private static final double EPS=1e-7;
     private static final double FIT=PENETRATION;
     private static final double MIN_TRIANGLE=FIT*FIT;
-    record Witness(Contact source,Frame frame) {}
+    record Witness(Contact source,Frame frame,long region) { Witness(Contact source,Frame frame){this(source,frame,0);} }
     record Result(List<Match> pairs,Map<Contact,Set<GameImpactCredit.Target>> coveredA,
                   Map<Contact,Set<GameImpactCredit.Target>> coveredB,int work,boolean incomplete,Map<String,Integer> outcomes) {
         Result(List<Match> pairs,Map<Contact,Set<GameImpactCredit.Target>> coveredA,Map<Contact,Set<GameImpactCredit.Target>> coveredB,int work,boolean incomplete){this(pairs,coveredA,coveredB,work,incomplete,Map.of());}
@@ -27,7 +27,7 @@ final class ContactFacePatch {
     }
     private record Face(Cell cell,double plane,List<Point> polygon) {}
     private record Anchor(Contact source,Point a,Point b,List<Face> fa,List<Face> fb) {}
-    private record Group(long poll,ContactBatchStamp stamp,double scalar,FrameMath.Pose a,FrameMath.Pose b,
+    private record Group(long poll,ContactBatchStamp stamp,double scalar,long region,FrameMath.Pose a,FrameMath.Pose b,
                          int ax,int as,int bx,int bs,double pa,double pb) {}
     private record Piece(Face a,Face b,List<Point> polygon) {}
     private record FaceKey(int side,BlockPos pos,int axis,int sign) {}
@@ -61,6 +61,10 @@ final class ContactFacePatch {
         }
     }
     static Result reconstruct(List<Witness> records,ShapeReader reader,int cap){
+        var auth=new HashSet<Contact>();for(var w:records)if(w!=null&&w.source()!=null)auth.add(w.source());
+        return reconstruct(records,reader,cap,auth);
+    }
+    static Result reconstruct(List<Witness> records,ShapeReader reader,int cap,Set<Contact> authority){
         var work=new Work(Math.max(0,cap),reader);
         var groups=new LinkedHashMap<Group,List<Anchor>>();
         var pairs=new LinkedHashSet<Match>();
@@ -78,18 +82,23 @@ final class ContactFacePatch {
                 // Ambiguous plane (not merely ambiguous cell along a seam) is not a patch witness.
                 double pa=fa.getFirst().plane(),pb=fb.getFirst().plane();
                 if(fa.stream().anyMatch(x->x.plane()!=pa)||fb.stream().anyMatch(x->x.plane()!=pb)){work.failure("PATCH_AMBIGUOUS_PLANE");continue;}
-                var key=new Group(w.source().pollId(),w.source().runtimeStamp(),w.source().rawImpactScalar(),f.a(),f.b(),a,sign(f,0),b,sign(f,1),pa,pb);
+                var key=new Group(w.source().pollId(),w.source().runtimeStamp(),w.source().rawImpactScalar(),w.region(),f.a(),f.b(),a,sign(f,0),b,sign(f,1),pa,pb);
                 groups.computeIfAbsent(key,k->new ArrayList<>()).add(new Anchor(w.source(),point(f.contactA(),a),point(f.contactB(),b),fa,fb));
             }catch(Limit unknown){incomplete=true;if(reader.budgetExhausted()||work.used>=work.cap)break;}
             catch(RuntimeException invalid){incomplete=true;}
         }
+        if(RogTrace.evidenceSlot(Stage.R04,"PATCH_GROUP_SUMMARY")){
+            long withoutScalar=groups.keySet().stream().map(g->new Group(g.poll(),g.stamp(),0,g.region(),g.a(),g.b(),g.ax(),g.as(),g.bx(),g.bs(),g.pa(),g.pb())).distinct().count();
+            RogTrace.detail(Stage.R04,"PATCH_GROUP_SUMMARY","input={} groups={} scalarOnlySplits={} authorityRecords={} sourcePhase=LEGACY_UNKNOWN scalarMerge=FORBIDDEN",records.size(),groups.size(),groups.size()-withoutScalar,authority.size());
+        }
         for(var item:groups.entrySet().stream().sorted(Map.Entry.comparingByKey(Comparator.comparingLong(Group::poll)
-                .thenComparingDouble(Group::scalar).thenComparingInt(Group::ax).thenComparingInt(Group::as).thenComparingDouble(Group::pa)
+                .thenComparingLong(Group::region).thenComparingDouble(Group::scalar).thenComparingInt(Group::ax).thenComparingInt(Group::as).thenComparingDouble(Group::pa)
                 .thenComparingInt(Group::bx).thenComparingInt(Group::bs).thenComparingDouble(Group::pb))).toList()){
             var pending=new ArrayDeque<List<Anchor>>();pending.add(item.getValue());boolean partitionAttempted=false;
             while(!pending.isEmpty()){
             try{
                 var g=item.getKey();var anchors=pending.removeFirst();
+                if(anchors.stream().noneMatch(an->authority.contains(an.source()))){work.failure("PATCH_NO_AUTHORIZED_ANCHOR");continue;}
                 if(anchors.size()<3){trace("PATCH_INSUFFICIENT_ANCHORS",g,anchors.size(),0,0,work);continue;}
                 var unique=new LinkedHashSet<Anchor>(anchors);anchors=new ArrayList<>(unique);
                 anchors.sort(Comparator.comparingDouble((Anchor x)->x.a().x()).thenComparingDouble(x->x.a().y())
@@ -143,6 +152,7 @@ final class ContactFacePatch {
                             support.add(an);break;
                         }
                     }
+                    if(support.stream().noneMatch(an->authority.contains(an.source()))){work.failure("PATCH_NO_AUTHORIZED_COMPONENT");continue;}
                     if(polygonArea(hull(support.stream().map(Anchor::a).toList()))<=MIN_TRIANGLE||polygonArea(hull(support.stream().map(Anchor::b).toList()))<=MIN_TRIANGLE)continue;
                     var supportA=hull(support.stream().map(Anchor::a).toList());
                     var supportB=ccw(hull(support.stream().map(Anchor::b).toList()).stream().map(chart::inverse).toList());
@@ -150,6 +160,15 @@ final class ContactFacePatch {
                     for(int i:component){work.charge();var p=pieces.get(i);var poly=clip(clip(p.polygon(),supportA),supportB);
                         if(polygonArea(poly)>MIN_AREA)trimmed.add(new Piece(p.a(),p.b(),poly));}
                     if(trimmed.isEmpty()||components(trimmed,work,g.ax()).size()!=1)continue;
+                    boolean anchored=false;
+                    for(var an:support)if(authority.contains(an.source())){
+                        for(var piece:trimmed){work.charge();
+                            if(inside(piece.polygon(),an.a(),FIT)&&inside(piece.b().polygon(),an.b(),FIT)
+                                    &&an.fa().stream().anyMatch(x->x.cell().target().equals(piece.a().cell().target()))
+                                    &&an.fb().stream().anyMatch(x->x.cell().target().equals(piece.b().cell().target()))){anchored=true;break;}}
+                        if(anchored)break;
+                    }
+                    if(!anchored){work.failure("PATCH_NO_AUTHORIZED_COMPONENT");continue;}
                     var componentA=new HashSet<GameImpactCredit.Target>();var componentB=new HashSet<GameImpactCredit.Target>();
                     for(var p:trimmed){componentA.add(p.a().cell().target());componentB.add(p.b().cell().target());localPairs.add(new Match(p.a().cell().target(),p.b().cell().target()));}
                     for(var an:support){
@@ -197,7 +216,7 @@ final class ContactFacePatch {
     }
     private static void trace(String reason,Group g,int anchors,double area,int pairs,Work work){
         work.outcomes.merge(reason,1,Integer::sum);
-        if(RogTrace.sample(Stage.R04,reason))RogTrace.detail(Stage.R04,reason,"pollId={} scalar={} planeA={} planeB={} axisA={} axisB={} anchors={} hullArea={} modelPairs={} work={} exactSubstep=false authority=GAME_PATCH",g.poll(),g.scalar(),g.pa(),g.pb(),g.ax(),g.bx(),anchors,area,pairs,work.used);
+        if(RogTrace.periodic(Stage.R04,reason))RogTrace.detail(Stage.R04,reason,"pollId={} scalar={} planeA={} planeB={} axisA={} axisB={} anchors={} hullArea={} modelPairs={} work={} exactSubstep=false authority=GAME_PATCH",g.poll(),g.scalar(),g.pa(),g.pb(),g.ax(),g.bx(),anchors,area,pairs,work.used);
     }
     private static Set<GameImpactCredit.Target> union(Set<GameImpactCredit.Target> a,Set<GameImpactCredit.Target> b){var s=new HashSet<>(a);s.addAll(b);return Set.copyOf(s);}
     private static int sign(Frame f,int side){var a=f.inward(side);return a.x()+a.y()+a.z();}
@@ -253,21 +272,37 @@ final class ContactFacePatch {
     private record Consensus(Chart chart,List<Anchor> anchors) {}
     private static boolean agrees(Chart map,Anchor a){return dist2(map.forward(a.a()),a.b())<=FIT*FIT&&dist2(map.inverse(a.b()),a.a())<=FIT*FIT;}
     private static Consensus partialFit(List<Anchor> anchors,Group g,Work work){
-        // ponytail: bounded leave-one-out hypotheses only. No combinatorial search;
-        // multiple incompatible outliers remain unresolved rather than inventing a patch.
         if(anchors.size()<5)return null;
         var unique=new LinkedHashMap<Point,Anchor>();
         for(var a:anchors){work.charge();var old=unique.putIfAbsent(a.a(),a);if(old!=null&&!old.b().equals(a.b())){work.failure("PATCH_DUPLICATE_A_CONFLICT");return null;}}
         var points=new ArrayList<>(unique.values());if(points.size()<5){work.failure("PATCH_PARTIAL_INDEPENDENT_ANCHORS");return null;}
-        if(points.size()>64)work.failure("PATCH_PARTIAL_HYPOTHESIS_CAP");
+        // Retain the proven leave-one-out path, then test bounded, spatially
+        // spread noncollinear triples for multiple outliers. Never change FIT.
+        var trials=new ArrayList<List<Anchor>>();
+        for(int i=0;i<Math.min(points.size(),64);i++){var trial=new ArrayList<>(points);trial.remove(i);trials.add(trial);}
+        var spread=new ArrayList<Anchor>();spread.add(points.getFirst());
+        while(spread.size()<Math.min(8,points.size())){
+            Anchor best=null;double distance=-1;
+            for(var p:points){if(spread.contains(p))continue;double nearest=Double.POSITIVE_INFINITY;
+                for(var q:spread){work.charge();nearest=Math.min(nearest,dist2(p.a(),q.a()));}
+                if(nearest>distance){distance=nearest;best=p;}}
+            if(best==null)break;spread.add(best);
+        }
+        outer:for(int i=0;i<spread.size();i++)for(int j=i+1;j<spread.size();j++)for(int k=j+1;k<spread.size();k++){
+            if(trials.size()>=64)break outer;work.charge();
+            if(Math.abs(cross(spread.get(i).a(),spread.get(j).a(),spread.get(k).a()))>MIN_TRIANGLE)
+                trials.add(List.of(spread.get(i),spread.get(j),spread.get(k)));
+        }
         Consensus best=null;boolean conflict=false;
-        for(int omitted=0;omitted<Math.min(points.size(),64);omitted++){
-            work.charge();var trial=new ArrayList<>(points);trial.remove(omitted);
-            var map=fit(trial,g,work);if(map==null)continue;
+        for(var trial:trials){
+            work.charge();var map=fit(trial,g,work);if(map==null)continue;
             var inliers=new ArrayList<Anchor>();for(var a:points){work.charge();if(agrees(map,a))inliers.add(a);}
             if(inliers.size()<4||inliers.size()*2<=points.size()||inliers.stream().map(Anchor::b).distinct().count()<4)continue;
             if(best==null||inliers.size()>best.anchors().size()){best=new Consensus(map,List.copyOf(inliers));conflict=false;}
-            else if(inliers.size()==best.anchors().size()&&!inliers.equals(best.anchors()))conflict=true;
+            else if(inliers.size()==best.anchors().size()){
+                if(!inliers.equals(best.anchors()))conflict=true;
+                else for(var anchor:inliers){work.charge();if(dist2(map.forward(anchor.a()),best.chart().forward(anchor.a()))>FIT*FIT){conflict=true;break;}}
+            }
         }
         if(conflict)work.failure("PATCH_PARTIAL_CONFLICTING_MODELS");
         return conflict?null:best;

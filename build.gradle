@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-duoMoreFix'
+version = '0.6.1-duoDCRTFix'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,31 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-duoMoreFix'
+            'PDD-Revision': '0.6.1-duoDCRTFix'
         ])
+    }
+}
+
+// Same focused regression fixtures in separate JVMs; never replace the full test gate.
+['duoDcrtTest':'native,contact,force,stress,commit,copycat', 'duoDcrtLogOffTest':'off'].each { taskName, channels ->
+    tasks.register(taskName, Test) {
+        group = 'verification'
+        description = "DCRT regression fixtures with pdd.logs=${channels}"
+        dependsOn tasks.named('testClasses')
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        systemProperty 'pdd.logs', channels
+        systemProperty 'pdd.diagnostics.mode', 'DEBUG'
+        filter {
+            ['collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+             'collision.AstraFixContactPatchTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
+             'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
+             'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
+                includeTestsMatching "com.physicaldestroydeform.${it}"
+            }
+        }
+        reports.junitXml.required = true
+        testLogging { events 'failed', 'skipped'; exceptionFormat = 'full' }
     }
 }

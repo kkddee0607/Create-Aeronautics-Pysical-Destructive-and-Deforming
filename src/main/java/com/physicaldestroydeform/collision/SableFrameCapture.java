@@ -1,6 +1,9 @@
 package com.physicaldestroydeform.collision;
 
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
+import com.physicaldestroydeform.diagnostics.RogTrace;
+import com.physicaldestroydeform.diagnostics.LogSelection;
+import com.physicaldestroydeform.diagnostics.DiagnosticMode;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
@@ -86,6 +89,25 @@ public final class SableFrameCapture {
             ACTIVE.remove(system);
             STEP_ERRORS.increment();
         }
+    }
+    /** PRE_INPUT remains the original authority. PRE_STEP is sampled solely to
+     * investigate queued-force timing; legacy effects have no substep tag. */
+    public static void onPreStep(SubLevelPhysicsSystem system){
+        if(!LogSelection.enabled(LogSelection.Channel.NATIVE)||!DiagnosticMode.debug())return;
+        try{
+            var old=ACTIVE.get(system);if(old==null)return;
+            if(!RogTrace.periodic(RogTrace.Stage.R01,"PRE_STEP_TIMING"))return;
+            var step=capture(system,old.epoch(),Phase.PRE_STEP);
+            var prior=new java.util.HashMap<java.util.UUID,Body>();for(var body:old.bodies())prior.put(body.plotId(),body);
+            int compared=0;double linear=0,angular=0;
+            for(var body:step.bodies()){
+                var previous=prior.get(body.plotId());if(previous==null||!previous.valid()||!body.valid()||previous.runtimeId()!=body.runtimeId())continue;
+                double l=body.linearRaw().minus(previous.linearRaw()).squareLength();double a=body.angularRaw().minus(previous.angularRaw()).squareLength();
+                if(!Double.isFinite(l)||!Double.isFinite(a))continue;
+                compared++;linear=Math.max(linear,Math.sqrt(l));angular=Math.max(angular,Math.sqrt(a));
+            }
+            RogTrace.detail(RogTrace.Stage.R01,"PRE_STEP_TIMING","dimension={} sourceTick={} epoch={} preInputBodies={} preStepBodies={} compared={} maxLinearDeltaRaw={} maxAngularDeltaRaw={} sameCapture={} legacyEffectSubstep=UNKNOWN authority=NONE",step.dimension(),step.serverTick(),step.epoch(),old.bodies().size(),step.bodies().size(),compared,linear,angular,old.runtimeStamp().sameCapture(step.runtimeStamp()));
+        }catch(RuntimeException|LinkageError ignored){/* diagnostic only */}
     }
     /** Independent post snapshot is explicitly labelled; never used to reconstruct pre-impact speed. */
     public static void onPost(SubLevelPhysicsSystem system) {

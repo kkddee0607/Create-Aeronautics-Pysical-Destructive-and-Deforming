@@ -135,4 +135,19 @@ class AstraFixContactPatchTest {
         int[] calls={0,0};var p=new SableContactRegions.Prepared(base,()->{calls[0]++;return base;},r->{calls[1]++;return r;});
         assertSame(base,p.exact());assertArrayEquals(new int[]{1,0},calls);assertSame(base,p.expand());assertSame(base,p.expand());assertArrayEquals(new int[]{1,1},calls);
     }
+    @Test void geometryOnlyWitnessesCanRestoreAuthorizedComponentButCannotAuthorizeIt(){
+        var records=corners(5);var w=records.stream().map(c->new ContactFacePatch.Witness(c,BilateralContactSurface.patchFrame(PAIR,c,5),1)).toList();
+        assertEquals(25,ContactFacePatch.reconstruct(w,surface(5,5,false,false),32768,Set.of(records.getFirst())).pairs().size());
+        assertTrue(ContactFacePatch.reconstruct(w,surface(5,5,false,false),32768,Set.of()).pairs().isEmpty());
+    }
+    @Test void coverageFromAnotherRegionCannotCompleteAnAuthorizedPatch(){
+        var records=corners(5);var w=records.stream().map(c->new ContactFacePatch.Witness(c,BilateralContactSurface.patchFrame(PAIR,c,5),c.equals(records.getFirst())?1:2)).toList();
+        assertTrue(ContactFacePatch.reconstruct(w,surface(5,5,false,false),32768,Set.of(records.getFirst())).pairs().isEmpty());
+    }
+    @Test void twoOutliersDoNotEraseSixAgreeingAnchors(){
+        var r=new ArrayList<>(corners(5));r.add(witness(.1,2.1,.1,2.1,1,3000));r.add(witness(4.9,2.1,4.9,2.1,1,3000));
+        r.add(witness(1.1,1.1,2.1,1.1,1,3000));r.add(witness(3.1,3.1,2.1,3.1,1,3000));
+        var fit=model(r,surface(5,5,false,false),32768);assertEquals(25,fit.pairs().size());
+        assertFalse(fit.coveredA().containsKey(r.get(6)));assertFalse(fit.coveredA().containsKey(r.get(7)));
+    }
 }

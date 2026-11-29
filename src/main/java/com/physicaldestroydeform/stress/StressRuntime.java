@@ -322,6 +322,13 @@ public final class StressRuntime {
     private static void invalidate(Job job,Cell cell){
         job.invalidated=true;job.invalidatedCell=cell;job.invalidatedCells.add(cell);
     }
+    static State observationGate(WorldCommitCore.Observation observation,long ownerGeneration){
+        if(observation==null||!observation.loaded())return State.UNAVAILABLE;
+        if(observation.isAir())return State.EMPTY;
+        if(observation.hasBlockEntity()||observation.unsafeMultiblock()||observation.unbreakable()
+                ||observation.ownerGeneration()!=ownerGeneration)return State.DENIED;
+        return observation.unsafePhysicsPhase()?State.UNAVAILABLE:State.SOLID;
+    }
     private Probe live(Job job,Cell cell){
         charge();watch(job,cell);
         var key=StressCommitHandoff.keyFor(cell,"PDD:STRESS_PROBE");
@@ -361,10 +368,14 @@ public final class StressRuntime {
                 return Probe.empty();
             }
         }
-        if(observation==null||!observation.loaded()){job.waitedThisTurn=true;job.lastWaitCell=cell;if(RogTrace.sample(Stage.R11,"PROBE_UNAVAILABLE"))RogTrace.detail(Stage.R11,"PROBE_UNAVAILABLE","job={} cell={} key={} observation={}",job.id,cell,key,observation);return Probe.unavailable();}
-        if(observation.isAir()){if(RogTrace.sample(Stage.R11,"PROBE_AIR"))RogTrace.detail(Stage.R11,"PROBE_AIR","job={} cell={} key={}",job.id,cell,key);return Probe.empty();}
-        if(observation.hasBlockEntity()||observation.unsafeMultiblock()||observation.unbreakable()
-                ||observation.unsafePhysicsPhase()||observation.ownerGeneration()!=key.ownerGeneration()){if(RogTrace.sample(Stage.R11,"PROBE_SAFETY_DENIED"))RogTrace.detail(Stage.R11,"PROBE_SAFETY_DENIED","job={} cell={} key={} observation={}",job.id,cell,key,observation);return Probe.denied();}
+        var gate=observationGate(observation,key.ownerGeneration());
+        if(gate==State.UNAVAILABLE&&(observation==null||!observation.loaded())){job.waitedThisTurn=true;job.lastWaitCell=cell;if(RogTrace.sample(Stage.R11,"PROBE_UNAVAILABLE"))RogTrace.detail(Stage.R11,"PROBE_UNAVAILABLE","job={} cell={} key={} observation={}",job.id,cell,key,observation);return Probe.unavailable();}
+        if(gate==State.EMPTY){if(RogTrace.sample(Stage.R11,"PROBE_AIR"))RogTrace.detail(Stage.R11,"PROBE_AIR","job={} cell={} key={}",job.id,cell,key);return Probe.empty();}
+        if(gate==State.DENIED){if(RogTrace.evidenceSlot(Stage.R11,"PROBE_SAFETY_DENIED"))RogTrace.detail(Stage.R11,"PROBE_SAFETY_DENIED","job={} cell={} key={} observation={}",job.id,cell,key,observation);return Probe.denied();}
+        // Both live adapters already use null for temporary unavailability.
+        // Keep a reported stepping fence retryable under the original deadline.
+        if(gate==State.UNAVAILABLE){job.waitedThisTurn=true;job.lastWaitCell=cell;
+            if(RogTrace.evidenceSlot(Stage.R11,"STRESS_TEMPORARY_UNAVAILABLE"))RogTrace.detail(Stage.R11,"STRESS_TEMPORARY_UNAVAILABLE","job={} cell={} reason=PHYSICS_STEPPING deadline={}",job.id,cell,deadline(job.reservation));return Probe.unavailable();}
         var materials=MaterialRegistry.snapshot();
         if(materials.generation()!=job.reservation.materialGeneration()){if(RogTrace.sample(Stage.R11,"PROBE_MATERIAL_GENERATION"))RogTrace.detail(Stage.R11,"PROBE_MATERIAL_GENERATION","job={} cell={} expected={} actual={}",job.id,cell,job.reservation.materialGeneration(),materials.generation());return Probe.denied();}
         // Owner/coordinates were already decoded and canonicalized above;
@@ -591,7 +602,14 @@ public final class StressRuntime {
                 if(probe.getValue().state()==State.UNAVAILABLE||StressSnapshotRepair.frozenSink(probe.getValue())){charge();job.validationIndex++;continue;}
                 Probe actual=live(job,probe.getKey());
                 if(actual.state()==State.UNAVAILABLE){job.validationUnavailable=true;job.validationIndex++;continue;}
-                if(!actual.equals(probe.getValue()))invalidate(job,probe.getKey());
+                if(!actual.equals(probe.getValue())){
+                    invalidate(job,probe.getKey());
+                    if(RogTrace.evidenceSlot(Stage.R11,"STRESS_VALIDATION_SUMMARY")){
+                        var saved=probe.getValue().node();var current=actual.node();
+                        String reason=actual.state()==State.EMPTY?"TARGET_REMOVED":actual.state()==State.DENIED?"SAFETY_OR_OWNER_DENIED":saved!=null&&current!=null&&!saved.incarnation().equals(current.incarnation())?"TARGET_REPLACED":"FINGERPRINT_OR_MATERIAL_CHANGED";
+                        RogTrace.detail(Stage.R11,"STRESS_VALIDATION_SUMMARY","job={} cell={} reason={} saved={} actual={} deadline={}",job.id,probe.getKey(),reason,probe.getValue(),actual,deadline(r));
+                    }
+                }
                 job.validationIndex++;
             }}finally{workTime(WorkPhase.VALIDATE,validateStarted);}
             if(job.validationIndex<job.validation.size())return;

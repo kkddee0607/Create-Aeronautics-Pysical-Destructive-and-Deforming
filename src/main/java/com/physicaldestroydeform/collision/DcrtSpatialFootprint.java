@@ -20,7 +20,7 @@ final class DcrtSpatialFootprint {
         boolean exhausted(){return used>WORK_LIMIT;}
         Relation relation(Surface surface,Probe probe,Sample sample){
             if(surface==null)return Relation.UNKNOWN;
-            if(!charge(2*(surface.a.size()+surface.b.size())+1))return Relation.UNKNOWN;
+            if(!charge(2*(surface.a.size()+surface.b.size()+surface.pairs.size())+1))return Relation.UNKNOWN;
             return surface.relation(probe,sample);
         }
     }
@@ -76,15 +76,24 @@ final class DcrtSpatialFootprint {
     private static double coordinate(Vec p,int a){return a==0?p.x():a==1?p.y():p.z();}
     private static boolean between(double p,double lo,double hi,double shift,double eps){return p>=lo+Math.min(0,shift)-eps&&p<=hi+Math.max(0,shift)+eps;}
     private static final Vec ZERO=new Vec(0,0,0);
-    record Surface(List<Face> a,List<Face> b) {
-        Surface {a=List.copyOf(a);b=List.copyOf(b);}
-        boolean valid(){return !a.isEmpty()&&!b.isEmpty()&&a.size()<=LIMIT&&b.size()<=LIMIT&&a.stream().allMatch(Face::bounded)&&b.stream().allMatch(Face::bounded);}
-        boolean touches(Sample s){return contains(a,s.a,ZERO)||contains(b,s.b,ZERO);}
+    /** Correspondence of actual owner-local faces in one source witness.
+     * Ambiguous seam candidates are retained as a conservative superset. */
+    record FacePair(Face a,Face b) {}
+    record Surface(List<Face> a,List<Face> b,List<FacePair> pairs) {
+        Surface(List<Face> a,List<Face> b){this(a,b,List.of());}
+        Surface {a=List.copyOf(a);b=List.copyOf(b);pairs=List.copyOf(pairs);}
+        boolean valid(){return !a.isEmpty()&&!b.isEmpty()&&a.size()<=LIMIT&&b.size()<=LIMIT&&pairs.size()<=LIMIT&&a.stream().allMatch(Face::bounded)&&b.stream().allMatch(Face::bounded)&&pairs.stream().allMatch(p->a.contains(p.a())&&b.contains(p.b()));}
+        boolean touches(Sample s){return pairedContains(s,ZERO,ZERO);}
         boolean connected(Surface other){return connected(a,other.a)||connected(b,other.b);}
         private static boolean connected(List<Face> a,List<Face> b){for(var x:a)for(var y:b)if(x.connected(y))return true;return false;}
         private static boolean contains(List<Face> fs,Vec p,Vec delta){for(var f:fs)if(f.contains(p,delta,POINT_EPS))return true;return false;}
-        /** Relative translation only. Rotation/scale change cannot establish a
-         * disjoint new footprint; exact same-face observations remain continuous. */
+        private boolean pairedContains(Sample s,Vec da,Vec db){
+            if(pairs.isEmpty())return contains(a,s.a,da)||contains(b,s.b,db); // legacy fixtures
+            for(var p:pairs)if(p.a.contains(s.a,da,POINT_EPS)&&p.b.contains(s.b,db,POINT_EPS))return true;
+            return false;
+        }
+        /** Relative translation only; actual common rigid rotation is supported
+         * through invariant relative linear maps, not endpoint interpolation. */
         Relation relation(Probe prior,Sample current){
             if(touches(current))return Relation.CONNECTED;
             if(prior==null||prior.uniform==null)return Relation.UNKNOWN;
@@ -94,7 +103,10 @@ final class DcrtSpatialFootprint {
                 Vec da=relative(current.pa,current.pb,old.b).minus(relative(old.pa,old.pb,old.b));
                 Vec db=relative(current.pb,current.pa,old.a).minus(relative(old.pb,old.pa,old.a));
                 if(!da.finite()||!db.finite())return Relation.UNKNOWN;
-                return contains(a,current.a,da)||contains(b,current.b,db)?Relation.CONNECTED:Relation.DISJOINT;
+                if(pairedContains(current,da,db))return Relation.CONNECTED;
+                // A possible mismatched correspondence is ambiguous, not a new ID.
+                if(!pairs.isEmpty()&&contains(a,current.a,da)&&contains(b,current.b,db))return Relation.UNKNOWN;
+                return Relation.DISJOINT; // candidate only: require actual component audit
             }catch(RuntimeException bad){return Relation.UNKNOWN;}
         }
     }

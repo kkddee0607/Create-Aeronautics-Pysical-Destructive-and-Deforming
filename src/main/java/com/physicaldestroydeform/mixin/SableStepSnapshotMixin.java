@@ -24,6 +24,15 @@ public abstract class SableStepSnapshotMixin {
         SableFrameCapture.onPre((SubLevelPhysicsSystem)(Object)this);
     }
 
+    // Verified Sable 2.0.6 INVOKE at bytecode offset 289, after queued forces.
+    // No cancellation, replacement, or change to the original callback contract.
+    @Inject(method = "tickPipelinePhysics(Ldev/ryanhcode/sable/api/sublevel/ServerSubLevelContainer;)V",
+            at = @At(value = "INVOKE", target = "Ldev/ryanhcode/sable/api/physics/PhysicsPipeline;physicsTick(D)V"),
+            require = 1, remap = false)
+    private void pdd$beforeNativeStep(ServerSubLevelContainer container, CallbackInfo ci) {
+        SableFrameCapture.onPreStep((SubLevelPhysicsSystem)(Object)this);
+    }
+
     @Inject(method = "tickPipelinePhysics(Ldev/ryanhcode/sable/api/sublevel/ServerSubLevelContainer;)V",
             at = @At(value = "INVOKE", shift = At.Shift.AFTER,
                     target = "Ldev/ryanhcode/sable/platform/SableEventPublishPlatform;postPhysicsTick(Ldev/ryanhcode/sable/sublevel/system/SubLevelPhysicsSystem;D)V"),

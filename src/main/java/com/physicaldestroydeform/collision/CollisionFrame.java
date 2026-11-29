@@ -10,7 +10,7 @@ import static com.physicaldestroydeform.collision.FrameMath.*;
 public final class CollisionFrame {
     private CollisionFrame() {}
     public enum Space { STATIC_WORLD, SABLE_PLOT, UNKNOWN }
-    public enum Phase { PRE_SOLVER, POST_SOLVER, UNSCOPED }
+    public enum Phase { PRE_SOLVER, POST_SOLVER, UNSCOPED, PRE_STEP }
     /** No candidate becomes PRE_SOLVER_VALIDATED without passing the in-game G-COL-02 gate. */
     public enum Quality { PRE_SOLVER_VALIDATED, EQUIVALENT_VALIDATED, DIAGNOSTIC_ONLY, INVALID }
 

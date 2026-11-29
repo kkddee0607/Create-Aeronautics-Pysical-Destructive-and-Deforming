@@ -145,6 +145,12 @@ public final class RogTrace {
         try{var s=SERVER.get();return s!=null&&s.event(stage,reason)&&LOG.isInfoEnabled();}
         catch(RuntimeException|LinkageError ignored){return false;}
     }
+    /** Count bounded reason keys even when all detailed output slots are used. */
+    public static void countOnly(Stage stage,String reason){
+        if(!ENABLED||!LogSelection.reason(stage,reason))return;
+        try{var state=SERVER.get();if(state!=null)state.count(stage,reason);}
+        catch(RuntimeException|LinkageError ignored){/* diagnostics only */}
+    }
     public static boolean evidenceSlot(Stage stage,String reason){
         if(!ENABLED||!LogSelection.reason(stage,reason))return false;
         try{var s=SERVER.get();return s!=null&&s.evidence(stage,reason)&&LOG.isInfoEnabled();}

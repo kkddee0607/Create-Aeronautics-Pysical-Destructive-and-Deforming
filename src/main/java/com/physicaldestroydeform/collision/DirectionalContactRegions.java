@@ -120,5 +120,10 @@ final class DirectionalContactRegions {
         t.observed=true;
     }
     void fullSeparation(long tick){for(var t:tracks)separated(t,tick);}
-    void incomplete(long tick){for(var t:tracks)unknown(t,tick);}
+    void incomplete(long tick){for(var t:tracks){
+        // A transport failure cannot spend a credit. Retain only the possibility
+        // of a new, independently proved approach for an unspent region.
+        boolean retry=!t.consumed&&t.pendingTick<0&&(t.retry||t.phase==Phase.ARMED);
+        unknown(t,tick);t.retry=retry;
+    }}
 }

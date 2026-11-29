@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only duoMoreFix contact routing guard; not compilation or JUnit."""
+"""Read-only duoDCRTFix contact routing guard; not compilation or JUnit."""
 from pathlib import Path
 import re
 root=Path(__file__).resolve().parents[1]
@@ -40,5 +40,10 @@ for term in ('partialFit(', 'inliers.size()<4', 'patchReserve'):
     if term not in patch+regions:errors.append(f'missing bounded partial patch: {term}')
 if 'job.validationIndex>=job.validation.size()' not in stress or 'invalidate(job,probe.getKey());return;' in stress:errors.append('stress must gather a full validation batch before replay')
 if 'System.getProperty("pdd.logs")' not in logs:errors.append('missing startup log selection')
+for term in ('NativeObservationQuality.classify(', 'credit.observeUnknown(', 'DcrtLocalGap.prove(', 'F_PLAN_SUMMARY'):
+    if term not in bridge:errors.append(f'missing duoDCRTFix runtime wiring: {term}')
+for term in ('CoverageKey', 'DCRT_WITNESS_PROOF', 'positiveCandidateGap('):
+    if term not in dcrt:errors.append(f'missing duoDCRTFix source proof: {term}')
+if 'STRESS_TEMPORARY_UNAVAILABLE' not in stress:errors.append('missing retryable stepping fence')
 if errors:raise SystemExit('\n'.join(errors))
-print('DuoMoreFix static contact routing guard PASS: exact/patch/ledger and stress repair wiring present')
+print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger and stress repair wiring present')

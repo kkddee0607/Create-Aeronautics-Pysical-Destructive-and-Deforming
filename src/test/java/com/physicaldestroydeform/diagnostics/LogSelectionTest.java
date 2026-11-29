@@ -22,4 +22,10 @@ class LogSelectionTest {
         assertTrue(LogSelection.configured(null,key->key.equals("pdd.diagnostics.mode")).isEmpty());
         assertEquals(java.util.EnumSet.of(LogSelection.Channel.STRESS),LogSelection.configured(null,key->key.equals("pdd.stress.trace")));
     }
+    @Test void newDiagnosticReasonsRemainSelectivelyRouted(){
+        assertEquals(LogSelection.Channel.CONTACT,LogSelection.channelFor(RogTrace.Stage.R05,"DCRT_WITNESS_PROOF"));
+        assertEquals(LogSelection.Channel.NATIVE,LogSelection.channelFor(RogTrace.Stage.R01,"PRE_STEP_TIMING"));
+        assertEquals(LogSelection.Channel.FORCE,LogSelection.channelFor(RogTrace.Stage.R06,"F_PLAN_SUMMARY"));
+        assertEquals(LogSelection.Channel.STRESS,LogSelection.channelFor(RogTrace.Stage.R11,"STRESS_VALIDATION_SUMMARY"));
+    }
 }

@@ -14,6 +14,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Map;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.function.Supplier;
 import com.physicaldestroydeform.diagnostics.DiagnosticMode;
 import net.minecraft.core.BlockPos;
@@ -189,14 +191,23 @@ public final class SableContactRegions {
             var result=List.copyOf(out);spatialCache.put(key,result);return result;
         }
         boolean disconnected(DcrtSpatialFootprint.Surface a,DcrtSpatialFootprint.Surface b,int budget,DcrtSpatialFootprint.Work work){
-            return a!=null&&b!=null&&a.valid()&&b.valid()
-                    &&DcrtSpatialFootprint.disconnected(a.a(),b.a(),(from,pos)->spatialFaces(from,pos,true,budget),work)
-                    &&DcrtSpatialFootprint.disconnected(a.b(),b.b(),(from,pos)->spatialFaces(from,pos,false,budget),work);
+            if(a==null||b==null||!a.valid()||!b.valid())return false;
+            // A path in the paired contact-domain graph requires continuity on
+            // BOTH owners. A certified disconnected side is enough to refute it.
+            // Unknown on either side is never itself a disconnection proof.
+            boolean separatedA=DcrtSpatialFootprint.disconnected(a.a(),b.a(),(from,pos)->spatialFaces(from,pos,true,budget),work);
+            if(separatedA&&!a.pairs().isEmpty()&&!b.pairs().isEmpty())return true;
+            boolean separatedB=DcrtSpatialFootprint.disconnected(a.b(),b.b(),(from,pos)->spatialFaces(from,pos,false,budget),work);
+            return a.pairs().isEmpty()||b.pairs().isEmpty()?separatedA&&separatedB:separatedB;
         }
         OwnerResolver.NativeAuditBatch auditBatch(){return auditBatch;}
         Prepared restrict(MinecraftServer server,GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> records,TargetDirections directions,int budget){
             if(auditBatch==null)throw new IllegalStateException("no same-capture shape cache");
-            return prepare(server,pair.dimension(),pair,records,directions,budget,auditBatch,direct.checksA()+extraA,direct.checksB()+extraB);
+            return restrict(server,pair,records,directions,budget,Map.of());
+        }
+        Prepared restrict(MinecraftServer server,GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> records,TargetDirections directions,int budget,Map<NativeCollisionTelemetry.Contact,Long> coverage){
+            if(auditBatch==null)throw new IllegalStateException("no same-capture shape cache");
+            return prepare(server,pair.dimension(),pair,records,directions,budget,auditBatch,direct.checksA()+extraA,direct.checksB()+extraB,coverage);
         }
         Prepared(Result direct,Supplier<Result> expansion){this(direct,expansion,r->r);}
         Prepared(Result direct,Supplier<Result> expansion,java.util.function.Function<Result,Result> model){this.direct=direct;this.expansion=expansion;this.model=model;}
@@ -223,11 +234,11 @@ public final class SableContactRegions {
     }
     static Prepared prepare(MinecraftServer server,String dimension,GameImpactCredit.Pair pair,
                             List<NativeCollisionTelemetry.Contact> records,TargetDirections directions,int budget){
-        return prepare(server,dimension,pair,records,directions,budget,new OwnerResolver.NativeAuditBatch(server,dimension),0,0);
+        return prepare(server,dimension,pair,records,directions,budget,new OwnerResolver.NativeAuditBatch(server,dimension),0,0,Map.of());
     }
     private static Prepared prepare(MinecraftServer server,String dimension,GameImpactCredit.Pair pair,
                             List<NativeCollisionTelemetry.Contact> records,TargetDirections directions,int budget,
-                            OwnerResolver.NativeAuditBatch nativeBatch,int priorA,int priorB){
+                            OwnerResolver.NativeAuditBatch nativeBatch,int priorA,int priorB,Map<NativeCollisionTelemetry.Contact,Long> coverage){
         if(budget<1||budget>RUNTIME_MAX_UNIQUE_CELLS_PER_SIDE||priorA>budget||priorB>budget)throw new IllegalArgumentException("regional budget");
         var cache=new HashMap<AuditKey,Check>();
         var witnesses=new HashMap<AuditKey,DirectionWitness>();
@@ -295,13 +306,14 @@ public final class SableContactRegions {
         if(RogTrace.sample(Stage.R04,"DIRECT_SEEDS"))RogTrace.detail(Stage.R04,"DIRECT_SEEDS",
                 "regions={} confirmedA={} confirmedB={} reservedA={} reservedB={} status={} authority=OWNER_LOCAL",
                 direct.regions().size(),direct.trace().verifiedTargetsA(),direct.trace().verifiedTargetsB(),direct.reservedA(),direct.reservedB(),direct.status());
-        var prepared=new Prepared(direct,()->expand(pair,records,directions,nativeBatch,direct,budget),
-                exact->expandPatch(pair,records,directions,nativeBatch,direct,exact,budget));
+        var geometry=Collections.unmodifiableMap(new LinkedHashMap<>(coverage));
+        var prepared=new Prepared(direct,()->expand(pair,records,directions,nativeBatch,direct,budget,geometry),
+                exact->expandPatch(pair,records,directions,nativeBatch,direct,exact,budget,geometry));
         prepared.auditBatch=nativeBatch;
         return prepared;
     }
     private static Result expand(GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> records,
-                                 TargetDirections directions,OwnerResolver.NativeAuditBatch nativeBatch,Result collected,int budget){
+                                 TargetDirections directions,OwnerResolver.NativeAuditBatch nativeBatch,Result collected,int budget,Map<NativeCollisionTelemetry.Contact,Long> coverage){
         // A failed/over-budget owner may not be resurrected by speculative reads.
         if(collected.trace().failure()!=AuditFailure.NONE&&collected.trace().failure()!=AuditFailure.NO_VERIFIED_REGION)
             return collected;
@@ -309,7 +321,7 @@ public final class SableContactRegions {
         int[] remainingSurface={budget-collected.checksA(),budget-collected.checksB()};
         var polls=new HashMap<Long,Integer>();
         boolean patchEligible=false;
-        for(var c:new LinkedHashSet<>(records))if(c!=null&&c.pollId()>0&&polls.merge(c.pollId(),1,Integer::sum)>=3){patchEligible=true;break;}
+        for(var c:coverage.isEmpty()?new LinkedHashSet<>(records):coverage.keySet())if(c!=null&&c.pollId()>0&&polls.merge(c.pollId(),1,Integer::sum)>=3){patchEligible=true;break;}
         int[] patchReserve=patchEligible?new int[]{remainingSurface[0]/4,remainingSurface[1]/4}:new int[2];
         remainingSurface[0]-=patchReserve[0];remainingSurface[1]-=patchReserve[1];
         boolean[] surfaceReadLimited={false,false};
@@ -430,23 +442,23 @@ public final class SableContactRegions {
     /** Model-only expansion runs AFTER a real collision authorization. It cannot
      * supply the direct/approach predicate, a cross-owner edge or a move axis. */
     private static Result expandPatch(GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> records,
-            TargetDirections directions,OwnerResolver.NativeAuditBatch batch,Result direct,Result exact,int budget){
+            TargetDirections directions,OwnerResolver.NativeAuditBatch batch,Result direct,Result exact,int budget,Map<NativeCollisionTelemetry.Contact,Long> coverage){
         if(direct.trace().failure()!=AuditFailure.NONE&&direct.trace().failure()!=AuditFailure.NO_VERIFIED_REGION)return exact;
         if(!exact.verified())return exact; // no independent authorized cell
         String[] owners={pair.a().stableKey(),pair.b().stableKey()};
         int[] remaining={budget-exact.checksA(),budget-exact.checksB()};
         boolean[] limited={false,false};
         var witness=new ArrayList<ContactFacePatch.Witness>();
-        var unique=new LinkedHashSet<>(records);var pollCounts=new HashMap<Long,Integer>();
+        var unique=coverage.isEmpty()?new LinkedHashSet<>(records):new LinkedHashSet<>(coverage.keySet());var pollCounts=new HashMap<Long,Integer>();
         for(var c:unique)if(c!=null&&c.pollId()>0)pollCounts.merge(c.pollId(),1,Integer::sum);
         for(var c:unique){
             if(c==null||pollCounts.getOrDefault(c.pollId(),0)<3)continue;
             var frame=BilateralContactSurface.patchFrame(pair,c,c.serverTick());
-            if(frame!=null)witness.add(new ContactFacePatch.Witness(c,frame));
+            if(frame!=null)witness.add(new ContactFacePatch.Witness(c,frame,coverage.getOrDefault(c,0L)));
         }
         // Same event's shape cache and bounded work. Exact completed components
         // are immutable; model expansion never edits their opposing evidence.
-        var model=ContactFacePatch.reconstruct(witness,shapeReader(batch,owners,remaining,limited),budget);
+        var model=ContactFacePatch.reconstruct(witness,shapeReader(batch,owners,remaining,limited),budget,new HashSet<>(records));
         var candidate=mergePatch(exact,model);
         int ca=budget-remaining[0],cb=budget-remaining[1];
         var r=candidate;
@@ -456,6 +468,8 @@ public final class SableContactRegions {
                 targets(r.regions(),true).size(),targets(r.regions(),false).size(),r.regions().size(),t.rejectedContacts(),
                 t.detail()+" modelPairs="+model.pairs().size()+" patchSeeds="+r.patchSeeds().size()+" patchWork="+model.work()+" patchIncomplete="+model.incomplete()),
                 r.ambiguousA(),r.ambiguousB(),r.unknownA(),r.unknownB(),r.groupsA(),r.groupsB(),r.patchSeeds(),r.sourceGroupsA(),r.sourceGroupsB(),r.reservedA(),r.reservedB());
+        if(RogTrace.evidenceSlot(Stage.R04,"CONTACT_PIPELINE_SUMMARY"))RogTrace.detail(Stage.R04,"CONTACT_PIPELINE_SUMMARY","authorization={} coverageCandidates={} modelAnchors={} provedCoverageAnchorsA={} provedCoverageAnchorsB={} directA={} directB={} exactA={} exactB={} finalA={} finalB={} reservedA={} reservedB={} authority=NO_NEW_F",
+                records.size(),unique.size(),witness.size(),model.coveredA().size(),model.coveredB().size(),targets(direct.regions(),true).size(),targets(direct.regions(),false).size(),targets(exact.regions(),true).size(),targets(exact.regions(),false).size(),targets(r.regions(),true).size(),targets(r.regions(),false).size(),r.reservedA(),r.reservedB());
         for(var seed:r.patchSeeds())directions.seed(seed); // no direction inferred by the patch
         { if(RogTrace.eventSlot(Stage.R04,"CONTACT_COVERAGE"))RogTrace.detail(Stage.R04,"CONTACT_COVERAGE","baseRegions={} exactRegions={} finalRegions={} modelPairs={} ownerLocalPatchSeeds={} patchWork={} patchIncomplete={} reservedA={} reservedB={} patchOutcomes={} exactSubstep=UNAVAILABLE authority=GAME_PROXY",
                 direct.regions().size(),exact.regions().size(),r.regions().size(),model.pairs().size(),r.patchSeeds().size(),model.work(),model.incomplete(),r.reservedA(),r.reservedB(),model.outcomes()); }

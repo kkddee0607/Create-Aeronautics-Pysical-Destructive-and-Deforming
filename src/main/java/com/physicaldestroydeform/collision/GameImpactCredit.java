@@ -15,7 +15,7 @@ import java.util.Objects;
  * No Minecraft/Sable mutable object crosses this boundary.</p>
  */
 public final class GameImpactCredit {
-    public static final String POLICY_REVISION = "PDD-IDS-1.0.10/0.6.1-duoMoreFix-REGION-AUTHORIZATION";
+    public static final String POLICY_REVISION = "PDD-IDS-1.0.10/0.6.1-duoDCRTFix-REGION-AUTHORIZATION";
     // User's 100^3 blocks * 4 mass-units/block * 10 m/s. This is a
     // GAME F index (mass * speed); without stopping time it is NOT Newtons.
     public static final double MAX_GAME_F = 100d * 100d * 100d * 4d * 10d;
@@ -123,7 +123,7 @@ public final class GameImpactCredit {
                 throw new IllegalArgumentException("invalid native force observation");
         }
     }
-    public enum Phase { UNINITIALIZED, ARMED, ACTIVE, COOLING }
+    public enum Phase { UNINITIALIZED, ARMED, ACTIVE, COOLING, OBSERVATION_UNKNOWN }
     public enum Reason {
         SEPARATION_WARMUP, INITIAL_CONTACT_UNKNOWN, NOT_ARMED,
         UNKNOWN_SEPARATION, APPROACH_UNVERIFIED, TARGET_UNVERIFIED,
@@ -236,8 +236,18 @@ public final class GameImpactCredit {
     /** An unproved intervening frame breaks the consecutive-clearance streak. */
     public void invalidateSeparationStreak(Pair pair) {
         State s=states.get(Objects.requireNonNull(pair));
-        if(s!=null && (s.phase==Phase.COOLING || s.phase==Phase.UNINITIALIZED))
+        if(s!=null && (s.phase==Phase.COOLING || s.phase==Phase.UNINITIALIZED || s.phase==Phase.OBSERVATION_UNKNOWN))
             s.separatedSamples=0;
+    }
+    /** Invalidate usable approach authority without minting an episode or touching
+     * the last issued identity. Later resting contact cannot spend the old ARMED proof. */
+    void observeUnknown(Pair pair,long tick){
+        Objects.requireNonNull(pair);
+        State s=states.get(pair);
+        if(s==null){if(states.size()>=config.maxEntries())return;s=new State();states.put(pair,s);}
+        if(tick<=s.tick)return;
+        s.tick=tick;s.phase=Phase.OBSERVATION_UNKNOWN;s.separatedSamples=0;
+        s.pendingApproach=false;s.burstFrames=2;
     }
     public void clear() { states.clear(); }
     /** Recycled native bodies or removed plots cannot retain the old episode. */
@@ -275,6 +285,12 @@ public final class GameImpactCredit {
             // It also cannot extend a pending first-impact burst indefinitely.
             s.pendingApproach=false;
             return decision(s,Reason.UNKNOWN_SEPARATION,frame,0);
+        }
+        if (s.phase == Phase.OBSERVATION_UNKNOWN) {
+            // A fresh regional proof uses stepRegional; ordinary contact cannot
+            // revive a permission obscured by a missing/invalid observation.
+            s.separatedSamples=0;
+            return decision(s,Reason.INITIAL_CONTACT_UNKNOWN,frame,0);
         }
         if (s.phase == Phase.COOLING || s.phase == Phase.UNINITIALIZED) {
             // A genuinely first observed approach may have no prior clearance

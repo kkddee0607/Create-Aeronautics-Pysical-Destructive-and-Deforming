@@ -1,10 +1,10 @@
-# PDD 0.6.1-duoMoreFix — Physical Destructive and Deforming
+# PDD 0.6.1-duoDCRTFix — Physical Destructive and Deforming
 
 Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10 · Aeronautics 1.3.2. 선택 호환: Copycats+ 3.0.11.
 
-[통합설계서 1.0.9](.github/workflows/PDD-1.0.9-Integrated-Design-Specification.md) · [originFix-buildFix 검증 보고](docs/verification/PDD-0.6.1-originFix-buildFix.md) · [originFix 구현 이력](docs/verification/PDD-0.6.1-originFix.md).
+[통합설계서 1.0.10](docs/PDD-1.0.10-Integrated-Design-Specification.md) · [originFix-buildFix 검증 보고](docs/verification/PDD-0.6.1-originFix-buildFix.md) · [originFix 구현 이력](docs/verification/PDD-0.6.1-originFix.md).
 
-**현재 GitHub Apply 검증용 테스트 후보: 0.6.1-duoMoreFix (TEST-APPLY, 기능 완성·실제 빌드 미확정).** Grant 소비 분리, 지역별 접근 증거 및 제한된 실제 형상 연결성, 접촉 Seed 정규화, 채널 선택 로그 개선. 일반 회전 및 불완전 Native 관측의 증명 제한은 남아 있다. 기본 상세 로그 OFF. `-Dpdd.logs=native,contact,force,perf` 또는 `-Dpdd.logs=stress,commit,damage,deform,copycat,lineage,storage,perf`. 설치 대상: `build/libs/physical-destroy-deform-0.6.1-duoMoreFix.jar`. 실제 Gradle/JUnit/Actions/인게임 미검증. [검증 보고](docs/verification/PDD-0.6.1-duoMoreFix.md).
+**현재 GitHub Apply 검증용 테스트 후보: 0.6.1-duoDCRTFix (TEST-APPLY).** Native 관측 품질·권한 분리, bounded 양측 지역 분리, 승인/기하 증거 분리, 보수적 다중 이상치 대응 복원 및 진단. 기존 100개 Native 상한 해소는 별도 Sable 확장 필요. 실제 Gradle/JUnit/Actions/인게임 미검증. 기본 상세 로그 OFF. 설치 대상: `build/libs/physical-destroy-deform-0.6.1-duoDCRTFix.jar`. [검증 및 남은 제한](docs/verification/PDD-0.6.1-duoDCRTFix.md).
 
 **직전 배포판: 0.6.1-rogFix.** [검증 보고](docs/verification/PDD-0.6.1-rogFix.md).
 
