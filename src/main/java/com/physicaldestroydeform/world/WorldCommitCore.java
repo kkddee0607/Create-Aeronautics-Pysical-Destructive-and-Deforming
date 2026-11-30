@@ -345,6 +345,9 @@ public final class WorldCommitCore {
                     ?DamageModel.planPreDamped(intent.sealedQ(),intent.material(),before,settings)
                     :DamageModel.plan(intent.sealedQ(),intent.material(),before,settings);
             if(RogTrace.sample(Stage.R10,"DAMAGE_PLAN"))RogTrace.detail(Stage.R10,"DAMAGE_PLAN","applyId={} key={} Q={} material={} materialGeneration={} materialRevision={} beforeDamage={} beforeRemainder={} plan={}",intent.applyId(),intent.key(),intent.sealedQ(),intent.material(),intent.materialGeneration(),intent.materialRevision(),before.damage(),before.remainder(),plan);
+            if(RogTrace.stageEnabled(Stage.R07)&&(plan.thresholdReached()?RogTrace.evidenceSlot(Stage.R07,"DAMAGE_DELTA_SUMMARY"):RogTrace.periodic(Stage.R07,"DAMAGE_DELTA_SUMMARY")))
+                RogTrace.detail(Stage.R07,"DAMAGE_DELTA_SUMMARY","applyId={} key={} Q={} material={} beforeDamage={} beforeRemainder={} fixedIncrement={} plannedDamage={} plannedRemainder={} thresholdReached={} status={} authority=PLAN_ONLY",
+                        intent.applyId(),intent.key(),intent.sealedQ(),intent.material(),before.damage(),before.remainder(),plan.fixedIncrement(),plan.plannedDamageUnits(),plan.plannedRemainderU8(),plan.thresholdReached(),plan.status());
             if(plan.thresholdReached() && breakAttempts>=breakCapPerTick) {
                 queue.addFirst(intent);queuedIds.add(intent.applyId());
                 results.add(traceDecision(intent,new Decision(Outcome.DEFERRED,"BREAK_CAP",journal.receipt(intent.applyId())),"QUEUE_VISIT"));

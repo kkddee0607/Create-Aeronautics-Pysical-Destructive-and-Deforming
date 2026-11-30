@@ -303,13 +303,17 @@ final class DcrtContactBatch {
         }
         if(spatialWork.exhausted())return incomplete(history,now,records);
         if(accepted.stream().flatMap(p->p.candidate.tracks.stream()).anyMatch(t->t.ambiguousTick==now))return incomplete(history,now,records);
-        for(var track:history.tracks())if(track.lastSeen!=now){
-            if(!anyUnknown)requestLocalGap.accept(track);
-            else history.unknown(track,now);
-        }
+        requestUnobservedGaps(history,now,requestLocalGap);
         int excluded=0;double excludedPeak=0;for(var c:records)if(!admitted.contains(c)){excluded++;excludedPeak=Math.max(excludedPeak,c.rawImpactScalar());}
         if(!accepted.isEmpty()&&RogTrace.eventSlot(Stage.R05,"DCRT_EXCLUDED_SUPPORT"))RogTrace.detail(Stage.R05,"DCRT_EXCLUDED_SUPPORT","observedRegions={} approvedRegions={} excludedRecords={} excludedPeak={} unknown={}",groups.size(),accepted.size(),excluded,excludedPeak,anyUnknown);
         return new DcrtContactBatch(accepted,restingOnly&&!anyUnknown,groups.size(),excluded,anyUnknown?excluded:0,excludedPeak);
+    }
+    /** A different region's ambiguity cannot refute a fresh geometric gap.
+     * Ambiguous tracks themselves remain UNKNOWN; the request supplies no authority. */
+    static void requestUnobservedGaps(DirectionalContactRegions history,long now,
+                                      Consumer<DirectionalContactRegions.Track> request){
+        for(var track:history.tracks())if(track.lastSeen!=now&&track.ambiguousTick!=now&&track.pendingTick<0)
+            request.accept(track);
     }
     /** Legacy records do not prove substep identity. Keep the old conservative
      * patch group key; never merge scalar/pose groups on temporal guesses. */

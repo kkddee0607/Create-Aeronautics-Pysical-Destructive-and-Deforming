@@ -55,7 +55,7 @@ public final class NativeCollisionTelemetry {
             return;
         }
         int n = nativeData.length / FIELDS;
-        if(n==NATIVE_EFFECT_MAX_RECORDS)NATIVE_CAP_SATURATED.incrementAndGet();
+        if(n>=NATIVE_EFFECT_MAX_RECORDS)NATIVE_CAP_SATURATED.incrementAndGet();
         TOTAL.addAndGet(n);
         // The consumer pose is sampled once per body in this single native poll.
         // Do not reuse it across calls or collapse the original raw records.
@@ -88,7 +88,7 @@ public final class NativeCollisionTelemetry {
                     nativeData[offset+12], nativeData[offset+13], nativeData[offset+14],
                     dimension,serverTick,
                     frame(frameReader,(int)nativeData[offset],frames),frame(frameReader,(int)nativeData[offset+1],frames),
-                    n==NATIVE_EFFECT_MAX_RECORDS,runtimeStamp,pollId));
+                    n>=NATIVE_EFFECT_MAX_RECORDS,runtimeStamp,pollId));
         }
     }
     private static OwnerFrame frame(IntFunction<OwnerFrame> reader,int id,java.util.Map<Integer,java.util.Optional<OwnerFrame>> frames) {

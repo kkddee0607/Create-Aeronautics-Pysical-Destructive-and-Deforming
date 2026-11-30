@@ -90,12 +90,12 @@ public class NativeCollisionTelemetryTest {
     }
 
     @Test void aSmallPairInSaturatedGlobalPollRemainsUnknown(){
-        for(int n:new int[]{99,100}){
+        for(int n:new int[]{99,100,101}){
             NativeCollisionTelemetry.drain();double[] raw=new double[n*NativeCollisionTelemetry.FIELDS];
             for(int i=0;i<n;i++){int o=i*NativeCollisionTelemetry.FIELDS;raw[o]=i==n-1?10:9;raw[o+1]=-1;raw[o+2]=42;}
             var original=raw.clone();NativeCollisionTelemetry.capture(raw,"minecraft:overworld",40);
             var records=NativeCollisionTelemetry.drain();assertEquals(n,records.size());assertArrayEquals(original,raw);
-            assertEquals(n==100,records.getLast().capSaturated());assertEquals(10,records.getLast().idA());
+            assertEquals(n>=100,records.getLast().capSaturated());assertEquals(10,records.getLast().idA());
         }
     }
 }

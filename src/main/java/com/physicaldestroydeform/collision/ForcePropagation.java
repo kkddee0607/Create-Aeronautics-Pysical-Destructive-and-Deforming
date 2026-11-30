@@ -368,6 +368,7 @@ public final class ForcePropagation {
         var all=new ArrayList<Flow>();
         double assigned=0,dampedF=0,unresolved=0,discardF=0,terminalF=0,contactDampedF=0;
         int terminalNodes=0,maxDepth=0,paidEdges=0,mergedNodes=0,blockedNodes=0;
+        Map<String,Double> withheldByReason=RogTrace.stageEnabled(Stage.R06)?new java.util.TreeMap<>():null;
         boolean capped=false,unknown=false,belowFloor=false;
         while(!layer.isEmpty()) {
             int depth=layer.getFirst().depth;
@@ -420,13 +421,25 @@ public final class ForcePropagation {
                     children.add(child);
                 }
                 if(cross!=null&&node.direction.verified()) {
-                    if(cross.unresolved(node.target,node.direction))blocked.put(node,"UNRESOLVED_CONTACT");
-                    for(var edge:cross.edges(node.target,node.direction)) {
+                    // A failed optional transport read cannot erase the independently
+                    // verified local response. IDS 30.3 still withholds the whole pending half.
+                    List<CrossEdge> contactEdges;
+                    Map<String,GameImpactCredit.Owner> contactOwners;
+                    try {
+                        if(cross.unresolved(node.target,node.direction))blocked.put(node,"UNRESOLVED_CONTACT");
+                        contactEdges=List.copyOf(cross.edges(node.target,node.direction));
+                        contactOwners=contactEdges.isEmpty()?Map.of():Map.copyOf(cross.owners());
+                    }catch(RuntimeException optionalFailure){
+                        blocked.put(node,"CROSS_LOOKUP_FAILED");continue;
+                    }
+                    for(var edge:contactEdges) {
                         var t=edge.target();var key=Cell.of(t);
-                        if(t.ownerKey().equals(node.target.ownerKey())||!cross.owners().containsKey(t.ownerKey()))
-                            throw new IllegalArgumentException("invalid contact owner");
+                        var recipient=contactOwners.get(t.ownerKey());
+                        if(t.ownerKey().equals(node.target.ownerKey())||recipient==null||!recipient.stableKey().equals(t.ownerKey())||recipient.generation()<=0){
+                            blocked.put(node,"INVALID_CONTACT_OWNER");continue;
+                        }
                         var prior=seen.get(key);
-                        if(prior!=null){if(!prior.target.equals(t))throw new IllegalArgumentException("stale contact fingerprint");continue;}
+                        if(prior!=null){if(!prior.target.equals(t))blocked.put(node,"STALE_CONTACT_FINGERPRINT");continue;}
                         if(node.crossDepth>=MAX_CROSS_DEPTH||crossEdges>=MAX_CROSS_EDGES||
                                 (!owners.contains(t.ownerKey())&&owners.size()>=MAX_CROSS_OWNERS)||
                                 seen.size()+nextMap.size()>=MAX_NODES_PER_SIDE) {
@@ -434,9 +447,11 @@ public final class ForcePropagation {
                         }
                         var child=nextMap.get(key);
                         if(child==null){
-                            var m=materials.apply(t);
-                            if(m==null){blocked.put(node,"UNKNOWN_CONTACT_MATERIAL");continue;}
-                            child=new Flow(t,depth+1,m.elasticityPercent(),edge.receiving(),node.crossDepth+1);
+                            try {
+                                var m=materials.apply(t);
+                                if(m==null){blocked.put(node,"UNKNOWN_CONTACT_MATERIAL");continue;}
+                                child=new Flow(t,depth+1,m.elasticityPercent(),edge.receiving(),node.crossDepth+1);
+                            }catch(RuntimeException unavailable){blocked.put(node,"INVALID_CONTACT_ENDPOINT");continue;}
                             nextMap.put(key,child);
                         } else if(!child.target.equals(t)||(regionalDirections==null&&!sameOrientation(child.direction,edge.receiving()))) {
                             blocked.put(node,"AMBIGUOUS_CONTACT_DIRECTION");continue;
@@ -477,6 +492,7 @@ public final class ForcePropagation {
                     unresolved+=withheld;
                     blockedNodes++;
                     node.decision="SAFETY_"+blocked.get(node);
+                    if(withheldByReason!=null)withheldByReason.merge(node.decision,withheld,Double::sum);
                     if(RogTrace.sample(Stage.R06,node.decision))RogTrace.detail(Stage.R06,node.decision,"target={} layer={} receivedF={} retainedF={} withheldF={}",node.target,depth,node.incoming,node.localF,withheld);
                     if(trace!=null)trace.accept(new Cutoff(node.target,null,depth,withheld,node.decision));
                     continue;
@@ -567,6 +583,8 @@ public final class ForcePropagation {
             { if(RogTrace.sample(Stage.R06,"CONSERVATION_FAIL"))RogTrace.detail(Stage.R06,"CONSERVATION_FAIL","FInput={} FAccounted={} candidateQ={} finalQ={} dampedQ={} discardQ={} tolerance={}",inputF,accounted,candidateQ,finalQ,dampedQ,discardQ,tolerance);throw new IllegalStateException("duperFix F/Q ledger mismatch");}
         String end=capped?"NODE_WORK_BUDGET":unknown?"UNVERIFIED_BOUNDARY":
                 unresolved>0?"SAFETY_BOUNDARY":belowFloor?"F_BELOW_ONE":"VERIFIED_TERMINAL";
+        if(withheldByReason!=null&&RogTrace.evidenceSlot(Stage.R06,"FORCE_CUTOFF_SUMMARY"))RogTrace.detail(Stage.R06,"FORCE_CUTOFF_SUMMARY",
+                "sideOwner={} inputF={} unresolvedByReason={} thresholdDiscardF={} thresholdDiscardQ={} blockedNodes={} depth={} crossEdges={} authority=PLAN_ONLY",ownerKey,inputF,withheldByReason,discardF,discardQ,blockedNodes,maxDepth,crossEdges);
         if(RogTrace.sample(Stage.R06,end))RogTrace.detail(Stage.R06,end,"FInput={} FAssigned={} FInternalDamped={} FContactDamped={} FDiscard={} FUnresolved={} FError={} QCandidate={} QFinal={} QDamped={} QDiscard={} QError={} nodes={} edges={}",inputF,assigned,dampedF,contactDampedF,discardF,unresolved,inputF-accounted,candidateQ,finalQ,dampedQ,discardQ,candidateQ-finalQ-dampedQ-discardQ,shares.size(),paidEdges);
         return new Result(shares,inputF,assigned,dampedF,unresolved,candidateQ,finalQ,dampedQ,
                 end,new Audit(discardF,discardQ,terminalF,terminalNodes,maxDepth,

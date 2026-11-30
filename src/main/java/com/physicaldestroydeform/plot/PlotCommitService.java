@@ -186,6 +186,8 @@ public final class PlotCommitService {
                                 && observed.fingerprint().equals(original.fingerprint())
                                 ?observed.incarnation():null;
                     },targetMaterials::direction);
+            if(RogTrace.evidenceSlot(RogTrace.Stage.R09,"IMPACT_PROJECTION_SUMMARY"))RogTrace.detail(RogTrace.Stage.R09,"IMPACT_PROJECTION_SUMMARY",
+                    "credit={} owner=PLOT intents={} sealedQ={} missingMaterialQ={} missingOwnerOrIncarnationQ={} rejectedQ={} authority=PLAN_ONLY",grant.id(),projection.plot().size(),projection.plot().stream().mapToDouble(WorldCommitCore.Intent::sealedQ).sum(),projection.missingMaterialQ(),projection.missingOwnerQ(),projection.rejectedQ());
             if(LogSelection.enabled(LogSelection.Channel.COMMIT)&&RogTrace.stageEnabled(RogTrace.Stage.R09))for(var intent:projection.plot()){
                 if(!RogTrace.evidenceSlot(RogTrace.Stage.R09,"APPLY_SOURCE"))continue;
                 RogTrace.detail(RogTrace.Stage.R09,"APPLY_SOURCE","credit={} applyId={} owner=PLOT key={} incarnation={} materialRevision={} sealedQ={} authority=PLAN_ONLY",grant.id(),intent.applyId(),intent.key(),intent.expectedIncarnation(),intent.materialRevision(),intent.sealedQ());

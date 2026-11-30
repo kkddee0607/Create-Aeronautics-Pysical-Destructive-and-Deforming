@@ -361,6 +361,7 @@ public final class ContactCreditLedger {
             // original, independently verified direct-side reservation. Replan
             // with just the uncertain boundary held, without minting Credit/F.
             if(bilateral&&crossOwner!=null&&!crossValid(pair,pa,pb,crossOwner)){
+                if(RogTrace.evidenceSlot(Stage.R06,"SOURCE_PLAN_FALLBACK"))RogTrace.detail(Stage.R06,"SOURCE_PLAN_FALLBACK","credit={} reason=CROSS_PLAN_CONFLICT_OR_CAP action=HOLD_CROSS_REPLAN authority=NO_NEW_F",validated.id());
                 if(traces!=null)traces.clear();
                 if(seedAudits!=null)seedAudits.clear();
                 pa=contactPlan(pair.a().stableKey(),seedsA,sideF,reservedA,evidence,true,neighbors,materials,forces,damage,

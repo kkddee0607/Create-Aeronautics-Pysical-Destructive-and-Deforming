@@ -155,6 +155,8 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
     private final Map<Cell,List<Proof>> adjacency=new HashMap<>();
     private final Map<Identity,Proof> proofs=new HashMap<>();
     private final Set<Identity> ambiguous=new HashSet<>();
+    // A rejected contact is not a verified empty graph boundary.
+    private final Set<Cell> ambiguousCells=new HashSet<>();
     private final Map<String,Owner> owners=new HashMap<>();
     private int admitted;
     private int cubeFrameChecks;
@@ -332,12 +334,13 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
                     ||!(forward?old.b():old.a()).identity().equals(b.identity())) {
                 count("CONFLICTING_CONTACT_NORMAL");
                 proofs.remove(id);ambiguous.add(id);admitted--;
+                ambiguousCells.add(Cell.of(a.target()));ambiguousCells.add(Cell.of(b.target()));
                 adjacency.get(Cell.of(a.target())).remove(old);adjacency.get(Cell.of(b.target())).remove(old);
             }
             return;
         }
         if(proofs.size()+ambiguous.size()>=MAX_FRAME_EDGES) {
-            saturated=true;adjacency.clear();proofs.clear();ambiguous.clear();owners.clear();admitted=0;
+            saturated=true;adjacency.clear();proofs.clear();ambiguous.clear();ambiguousCells.clear();owners.clear();admitted=0;
             return;
         }
         proofs.put(id,p);admitted++;
@@ -399,11 +402,12 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
     }
 
     private Lookup lookup(Target from,ForcePropagation.Orientation inward,LiveAudit scope) {
-        if(from==null||inward==null||!inward.verified()||saturated)return new Lookup(from,inward,List.of(),false);
+        if(from==null||inward==null||!inward.verified())return new Lookup(from,inward,List.of(),false);
+        if(saturated)return new Lookup(from,inward,List.of(),true);
         Cell fromCell=Cell.of(from);
         var candidates=adjacency.get(fromCell);
         // Most F nodes are internal, so no extra world/BE reads for those.
-        if(candidates==null||candidates.isEmpty())return new Lookup(from,inward,List.of(),false);
+        if(candidates==null||candidates.isEmpty())return new Lookup(from,inward,List.of(),ambiguousCells.contains(fromCell));
         var status=runtimeStatus();
         if(status!=ContactBatchStamp.Status.CURRENT){if(scope!=null)scope.reset();count("STALE_LOOKUP_"+status);return new Lookup(from,inward,List.of(),true);}
         if(MaterialRegistry.generation()!=snapshot.generation()){
@@ -414,7 +418,7 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
         // another queued plan must never release F to changed/removed material.
         var audit=scope==null?new LiveAudit():scope;
         var out=new ArrayList<ForcePropagation.CrossEdge>();
-        boolean unresolved=false;
+        boolean unresolved=ambiguousCells.contains(fromCell);
         for(var proof:candidates) {
             boolean forward=Cell.of(proof.a().target()).equals(fromCell);
             var a=forward?proof.a():proof.b();var b=forward?proof.b():proof.a();
