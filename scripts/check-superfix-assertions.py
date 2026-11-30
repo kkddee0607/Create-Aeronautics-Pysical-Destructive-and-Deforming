@@ -45,5 +45,11 @@ for term in ('NativeObservationQuality.classify(', 'credit.observeUnknown(', 'Dc
 for term in ('CoverageKey', 'DCRT_WITNESS_PROOF', 'positiveCandidateGap('):
     if term not in dcrt:errors.append(f'missing duoDCRTFix source proof: {term}')
 if 'STRESS_TEMPORARY_UNAVAILABLE' not in stress:errors.append('missing retryable stepping fence')
+for term in ('positiveRecordsUsable(', 'gapOrder(', 'localGapOrder(', 'TRANSPORT_PROOF_SUMMARY', 'CAP_INDEPENDENT_SEPARATION'):
+    if term not in bridge:errors.append(f'missing duoDCRTFix2 evidence routing: {term}')
+for term in ('authorizedComponent(', 'EXACT_HELPER_UNLINKED'):
+    if term not in surface:errors.append(f'missing exact helper fence: {term}')
+for term in ('PATCH_TRIAL_TRIPLE', 'PATCH_TRIAL_LEAVE_ONE_OUT'):
+    if term not in patch:errors.append(f'missing fair patch model work: {term}')
 if errors:raise SystemExit('\n'.join(errors))
 print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger and stress repair wiring present')

@@ -156,6 +156,10 @@ public final class WorldCommitService {
                                 &&observed.fingerprint().equals(key.fingerprint())
                                 ?observed.incarnation():null;
                     },targetMaterials::direction);
+            if(LogSelection.enabled(LogSelection.Channel.COMMIT)&&RogTrace.stageEnabled(RogTrace.Stage.R09))for(var intent:projected.world()){
+                if(!RogTrace.evidenceSlot(RogTrace.Stage.R09,"APPLY_SOURCE"))continue;
+                RogTrace.detail(RogTrace.Stage.R09,"APPLY_SOURCE","credit={} applyId={} owner=WORLD key={} incarnation={} materialRevision={} sealedQ={} authority=PLAN_ONLY",grant.id(),intent.applyId(),intent.key(),intent.expectedIncarnation(),intent.materialRevision(),intent.sealedQ());
+            }
             try{
                 if(stress!=null){
                     boolean reserved=stress.reserve(projected.world(),materials,damageSettings);
@@ -252,6 +256,9 @@ public final class WorldCommitService {
                 case ABORTED -> rejected++;
                 default -> { }
             }
+            var applyReceipt=result.receipt();
+            if(applyReceipt!=null&&RogTrace.evidenceSlot(RogTrace.Stage.R09,"APPLY_SUMMARY"))
+                RogTrace.detail(RogTrace.Stage.R09,"APPLY_SUMMARY","applyId={} owner=WORLD result={} receipt={} reason={} key={} tick={}",applyReceipt.id(),result.result(),applyReceipt.status(),result.reason(),applyReceipt.key(),tick);
             if(result.result()==WorldCommitCore.Outcome.DEFERRED)continue;
             var stressReceipt=result.receipt();
             if(stressReceipt!=null&&stressReceipt.id().startsWith("STRESS:")&&RogTrace.evidenceSlot(RogTrace.Stage.R11,"STRESS_APPLY_RECEIPT"))

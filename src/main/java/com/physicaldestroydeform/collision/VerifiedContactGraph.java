@@ -204,8 +204,8 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
      * supplied positive record can still independently prove its endpoints.
      * Face-patch extrapolations intentionally are not used.
      */
-    public int observe(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,boolean complete) {
-        if(saturated||!complete||pair==null||!dimension.equals(pair.dimension())
+    public int observe(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,boolean positiveSourceValid) {
+        if(saturated||!positiveSourceValid||pair==null||!dimension.equals(pair.dimension())
                 ||!fresh(pair.a())||!fresh(pair.b())||records==null||records.isEmpty()
                 ||records.size()>MAX_FRAME_EDGES){count("INCOMPLETE_OR_STALE");return 0;}
         var status=runtimeStatus();

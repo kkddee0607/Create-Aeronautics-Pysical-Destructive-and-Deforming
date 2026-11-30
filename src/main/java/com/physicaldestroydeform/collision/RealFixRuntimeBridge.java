@@ -120,12 +120,32 @@ public final class RealFixRuntimeBridge {
     private long clearanceCalls,clearanceCellReads,clearanceElapsedNanos,clearanceProved;
     private long lastDropped,lastMalformed,lastCallbackDropped,lastPreHistoryDropped;
     private long repeatedDiagnosticGroupsSuppressed;
-    static boolean eligibleSecondary(Decision result,EvidenceSnapshot before,
-                                     boolean priorTracked,boolean separated,boolean independentApproach) {
-        return priorTracked&&!separated&&!independentApproach
-                &&before.phase()==Phase.ACTIVE&&!before.hasUnspentAuthorization()
-                &&result.phase()==Phase.ACTIVE&&result.reason()==Reason.DUPLICATE_EPISODE
-                &&!result.credited();
+    /** Candidate for a read-only graph audit, NOT authority to transfer F.
+     * VerifiedContactGraph must independently prove current/all-PRE contact. */
+    static boolean eligibleSecondary(NativeObservationQuality quality,boolean massValid,
+                                     boolean directCandidate,boolean separated) {
+        return quality.positiveRecordsUsable(massValid)&&!directCandidate&&!separated;
+    }
+    private static final Comparator<Pair> PAIR_ORDER=Comparator.comparing(Pair::dimension)
+            .thenComparing(Pair::a).thenComparing(Pair::b).thenComparing(Pair::runId);
+    static List<Pair> gapOrder(java.util.Collection<Pair> keys,Pair after){
+        var result=new ArrayList<>(keys);result.sort(PAIR_ORDER);
+        if(after!=null){int i=0;while(i<result.size()&&PAIR_ORDER.compare(result.get(i),after)<=0)i++;
+            java.util.Collections.rotate(result,-i);}
+        return result;
+    }
+    private record GapRequest(Pair pair,DirectionalContactRegions.Track track) {}
+    private GapRequest lastLocalGap;
+    private Pair lastFullGap;
+    private static final Comparator<GapRequest> GAP_ORDER=Comparator.comparing(GapRequest::pair,PAIR_ORDER).thenComparingLong(r->r.track().id);
+    private List<GapRequest> localGapOrder(List<GapRequest> requests,long now){
+        var ordered=new ArrayList<>(requests);ordered.sort(GAP_ORDER);
+        if(lastLocalGap!=null){int i=0;while(i<ordered.size()&&GAP_ORDER.compare(ordered.get(i),lastLocalGap)<=0)i++;
+            java.util.Collections.rotate(ordered,-i);}
+        // Two consecutive proofs require a second sample before rotating away.
+        // A completed or failed request then returns to ordinary round robin.
+        ordered.sort(Comparator.comparingInt(r->r.track().gaps==1&&r.track().lastGap==now-1?0:1));
+        return ordered;
     }
     /** One bounded sampling state per existing owner pair; never read by the credit gate. */
     static final class RejectionTrace {
@@ -227,7 +247,7 @@ public final class RealFixRuntimeBridge {
     }
 
     public void clear() {
-        credit.clear();regionLedger.clear();worldClearance.clear();tracked.clear();generations.clear();
+        credit.clear();regionLedger.clear();worldClearance.clear();tracked.clear();generations.clear();lastLocalGap=null;lastFullGap=null;
         contactHistory.clear();
         runId=UUID.randomUUID().toString();
         refreshDropBaseline();
@@ -438,6 +458,8 @@ public final class RealFixRuntimeBridge {
         int[] remainingR4Checks={Math.min(128,RealFixBoundaryCandidates.MAX_PER_TICK)};
         final Set<Pair> contacted=new HashSet<>();
         final Set<String> incompleteDimensions=new HashSet<>();
+        final Set<String> cappedDimensions=new HashSet<>();
+        final List<GapRequest> gapRequests=new ArrayList<>();
         if(!complete||staleNative>0||pre.size()!=preInput.size())incompleteDimensions.addAll(worldBounds.keySet());
         for(var stampEntry:raw.entrySet().stream()
                 .sorted(Comparator.comparing((Map.Entry<Stamp,List<NativeCollisionTelemetry.Contact>> x)->x.getKey().dimension)
@@ -464,8 +486,13 @@ public final class RealFixRuntimeBridge {
             var preStatus=ContactBatchStamp.preStatus(capture,pre);
             var batchQuality=NativeObservationQuality.classify(complete&&staleNative==0&&pre.size()==preInput.size(),pollCap,batchValid,
                     nativeBatchStatus==ContactBatchStamp.Status.CURRENT&&preStatus==ContactBatchStamp.Status.CURRENT,true);
-            if(!batchQuality.complete()){incompleteDimensions.add(stamp.dimension);if(RogTrace.stageEnabled(Stage.R01))RogTrace.countOnly(Stage.R01,"OBSERVATION_"+batchQuality.name());}
+            if(!batchQuality.complete()){
+                if(batchQuality.independentGeometryUsable())cappedDimensions.add(stamp.dimension);
+                else incompleteDimensions.add(stamp.dimension);
+                if(RogTrace.stageEnabled(Stage.R01))RogTrace.countOnly(Stage.R01,"OBSERVATION_"+batchQuality.name());
+            }
             RogTrace.context(stamp.dimension,stamp.tick,null,null);
+            if(RogTrace.periodic(Stage.R01,"OBSERVATION_SUMMARY"))RogTrace.detail(Stage.R01,"OBSERVATION_SUMMARY","returned={} cap={} batchCoverage={} pairCoverage={} transportComplete={} actualOmitted=UNKNOWN sourceSubstep=UNKNOWN",values.size(),pollCap,batchQuality,batchQuality.complete()?"LEGACY_RETURNED_BATCH":"UNKNOWN",complete&&staleNative==0);
             if(RogTrace.periodic(Stage.R01,"NATIVE_BATCH_SUMMARY"))RogTrace.detail(Stage.R01,"NATIVE_BATCH_SUMMARY","returned={} groups={} pollCap={} quality={} omittedCount=UNKNOWN capability=LEGACY_15_DOUBLE",values.size(),batch.groups().size(),pollCap,batchQuality);
             if(RogTrace.sample(Stage.R01,"BATCH_VALIDATION"))RogTrace.detail(Stage.R01,"BATCH_VALIDATION","dimension={} tick={} invalid={} discarded={} malformedArray={}",stamp.dimension,stamp.tick,batch.invalidRecords(),batch.discardedRecords(),batch.malformedArray());
             if(RogTrace.sample(Stage.R01,"NATIVE_BATCH"))RogTrace.detail(Stage.R01,"NATIVE_BATCH","records={} groups={} stampStatus={} capture={} consume={} complete={}",values.size(),batch.groups().size(),nativeBatchStatus,capture,consume,complete);
@@ -542,7 +569,7 @@ public final class RealFixRuntimeBridge {
                 final DcrtContactBatch selection;
                 try {
                     selection=DcrtContactBatch.select(server,pair,massSafe.contacts(),pre,stamp.tick,now,sourceComplete,fullPairArmed,credit.settings(),t.regionHistory,
-                            track->localRegionGap(server,pair,track,worldBounds,remainingLocalGapChecks));
+                            track->gapRequests.add(new GapRequest(pair,track)));
                 }catch(RuntimeException invalid){
                     observeUnknown(pair,t,now);
                     contacted.add(pair);contactHistory.invalidatePair(pair);zero++;
@@ -554,6 +581,8 @@ public final class RealFixRuntimeBridge {
                 var preAuthNormal=selection.normal();
                 var targetDirections=selection.directions();
                 boolean auditEligible=selection.authorized();
+                // Exclude even an unsealed direct candidate from the secondary graph.
+                if(auditEligible)directAuthorized.add(pair);
                 double currentPeak=auditEligible?selection.peak():group.forcePeak();
                 long r2Nanos=r2Start==0?0:System.nanoTime()-r2Start;
                 if(auditEligible){
@@ -702,10 +731,18 @@ public final class RealFixRuntimeBridge {
                     if(!probe.status().startsWith("PROVISIONAL_ONLY"))
                         logVerfR4(log,t,now,stamp.tick,pair,probe,records.size(),before,remainingR4Checks[0],sweptA);
                 }
+                boolean transportCandidate=eligibleSecondary(quality,massSafe.maskedFrames()==0,
+                        auditEligible||gapBefore.hasUnspentAuthorization(),previousSeparated||armedFromGap);
+                if(transportCandidate)secondary.put(pair,massSafe.contacts());
+                if(RogTrace.periodic(Stage.R05,"TRANSPORT_CANDIDATE_SUMMARY"))RogTrace.detail(Stage.R05,"TRANSPORT_CANDIDATE_SUMMARY",
+                        "quality={} positiveRecords={} directCandidate={} separated={} candidate={} previousPhase={} authority=GRAPH_AUDIT_ONLY",
+                        quality,massSafe.contacts().size(),auditEligible,previousSeparated||armedFromGap,transportCandidate,phaseBefore);
                 if(incomplete) {
                     observeUnknown(pair,t,now);
                     if(RogTrace.evidenceSlot(Stage.R05,"DCRT_OBSERVATION_UNKNOWN"))RogTrace.detail(Stage.R05,"DCRT_OBSERVATION_UNKNOWN","reason={} previousPhase={} observationPhase={} issuedEpisodes={} records={} Q=0",sourceComplete?NativeObservationQuality.REGION_UNKNOWN:quality,phaseBefore,credit.phase(pair),credit.evidence(pair).episode(),records.size());
-                    contactHistory.invalidatePair(pair);
+                    // History is a candidate tie-breaker only after a fresh
+                    // all-PRE/final contact proof, never a source of a missing edge.
+                    if(!transportCandidate)contactHistory.invalidatePair(pair);
                     zero++;
                     if(!fullTrace && RogTrace.periodic(Stage.R01,"INCOMPLETE_INPUT")&&logCounts[0]++<MAX_LOG_PER_TICK)logObservation(log,group,batch);
                     if(RogTrace.periodic(Stage.R05,"INCOMPLETE_INPUT")&&logCounts[0]++<MAX_LOG_PER_TICK){ if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-EPISODE] dimension={} tick={} ownerA={} ownerB={} reason=INCOMPLETE_INPUT Q=0 worldMutation=OFF",
@@ -726,9 +763,6 @@ public final class RealFixRuntimeBridge {
                         selection.reserve(t.regionHistory,now);
                         directAuthorized.add(pair);
                         contactHistory.invalidatePair(pair);
-                    } else if(selection.secondarySafe()&&sourceComplete&&eligibleSecondary(result,gapBefore,priorTracking!=null,
-                            previousSeparated||armedFromGap,approach)) {
-                        secondary.put(pair,records);
                     }
                     // Keep actual audit evidence, every approved credit, all state/rejection changes
                     // and a periodic witness. Suppress only repetitive diagnostic groups, not credit work.
@@ -1194,12 +1228,16 @@ public final class RealFixRuntimeBridge {
                 Pair pair=candidate.getKey();
                 var scene=new SceneKey(stamp.dimension,stamp.tick,pair.a().stableKey(),pair.b().stableKey());
                 if(!secondaryPairEligible(directAuthorized.contains(pair),ownerPairCounts.getOrDefault(scene,0)))continue;
-                boolean validBatch=batchQuality.complete();
-                int admitted=contactGraph.observe(pair,candidate.getValue(),pre,validBatch);
+                boolean positiveBatch=batchQuality.positiveRecordsUsable(true);
+                RogTrace.context(stamp.dimension,stamp.tick,null,pair);
+                int admitted=contactGraph.observe(pair,candidate.getValue(),pre,positiveBatch);
+                if(RogTrace.evidenceSlot(Stage.R05,"TRANSPORT_PROOF_SUMMARY"))RogTrace.detail(Stage.R05,"TRANSPORT_PROOF_SUMMARY",
+                        "positiveBatch={} coverage={} records={} admitted={} sourceSubstep=UNKNOWN proof=ALL_PRE_FINAL_CURRENT authority=EXISTING_F_ONLY",
+                        positiveBatch,batchQuality,candidate.getValue().size(),admitted);
                 if(admitted>0){
                     positiveCrossPairs++;positiveCrossEdges+=admitted;
                     if((fullTrace||crossDetailedEmitted<2)&&logCounts[0]++<MAX_LOG_PER_TICK){
-                        { if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-CROSS-OWNER] pair={}/{} tick={} admitted={} proof=FINAL_DUPLICATE_CURRENT_NATIVE",pair.a().stableKey(),pair.b().stableKey(),stamp.tick,admitted); }
+                        { if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-CROSS-OWNER] pair={}/{} tick={} admitted={} proof=INDEPENDENT_CURRENT_NATIVE",pair.a().stableKey(),pair.b().stableKey(),stamp.tick,admitted); }
                         crossDetailedEmitted++;
                     }
                 }
@@ -1223,12 +1261,17 @@ public final class RealFixRuntimeBridge {
                     sample.reasonA(),sample.reasonB(),sample.nativeCap(),sample.regionStatus()); }
         // Bounded state update: missing native effects NEVER imply separation.
         // Plot/Plot uses disjoint AABBs; Plot/World requires an atomic verified empty region.
-        for(var entry:tracked.entrySet()) {
-            Pair p=entry.getKey(); Tracked t=entry.getValue();
-            if(contacted.contains(p) || t.lastProcessed==now) continue;
+        for(Pair p:gapOrder(tracked.keySet(),lastFullGap)) {
+            Tracked t=tracked.get(p);
+            if(t==null||contacted.contains(p) || t.lastProcessed==now) continue;
+            if(currentGeneration(p.dimension(),p.a().stableKey())!=p.a().generation()||currentGeneration(p.dimension(),p.b().stableKey())!=p.b().generation()){
+                observeUnknown(p,t,now);contactHistory.invalidatePair(p);continue;
+            }
             if(incompleteDimensions.contains(p.dimension())){observeUnknown(p,t,now);contactHistory.invalidatePair(p);continue;}
-            // Avoid repeated full World proofs once ARMED; Plot/Plot behavior remains intact.
-            if(credit.phase(p)==Phase.ARMED &&
+            boolean capped=cappedDimensions.contains(p.dimension());
+            // Do not retain an old ARMED authorization from unobserved capped coverage.
+            // Revalidate current geometry independently instead.
+            if(!capped&&credit.phase(p)==Phase.ARMED &&
                     (p.a().stableKey().startsWith("WORLD:")||p.b().stableKey().startsWith("WORLD:")))
                 continue;
             Box a=box(server,p.a().stableKey(),t.a,p.dimension(),worldBounds,knownWorldBlocks);
@@ -1236,9 +1279,11 @@ public final class RealFixRuntimeBridge {
             boolean worldSide=p.a().stableKey().startsWith("WORLD:")
                     || p.b().stableKey().startsWith("WORLD:");
             Box plotBox=p.a().stableKey().startsWith("PLOT:")?a:b;
+            int clearanceBefore=remainingClearanceChecks[0],atomicBefore=remainingAtomicConfirmChecks[0];
             WorldClearanceVerifier.Result clearance=worldSide
                     ? inspectWorldClearance(server,p,plotBox,now,remainingClearanceChecks,remainingAtomicConfirmChecks)
                     : null;
+            if(worldSide&&(clearanceBefore!=remainingClearanceChecks[0]||atomicBefore!=remainingAtomicConfirmChecks[0]))lastFullGap=p;
             logClearance(log,t,now,p,clearance);
             if(worldSide && (clearance==null || !clearance.proved()))
                 credit.invalidateSeparationStreak(p);
@@ -1264,14 +1309,39 @@ public final class RealFixRuntimeBridge {
                                 worldSide?"VERIFIED_EMPTY_REGION":verifiedGap(a,b)); }
                 }
                 catch(RuntimeException ignored) { /* invalid snapshot: Q=0 */ }
+                if(capped&&RogTrace.evidenceSlot(Stage.R05,"CAP_INDEPENDENT_SEPARATION"))RogTrace.detail(Stage.R05,"CAP_INDEPENDENT_SEPARATION",
+                        "pair={} positive=true phase={} samples={} authority=GEOMETRY_ONLY",p,credit.phase(p),credit.evidence(p).separatedSamples());
             } else {
                 credit.invalidateSeparationStreak(p);
-                for(var track:t.regionHistory.tracks())if(localRegionGap(server,p,track,worldBounds,remainingLocalGapChecks))t.regionHistory.separated(track,now);else t.regionHistory.unknown(track,now);
+                if(capped){
+                    // No positive full gap: revoke the old pair permission, not
+                    // the independently evaluated regional certificates below.
+                    credit.observeUnknown(p,now);t.lastPositiveSeparation=false;t.lastSeparatedTick=-1;
+                    contactHistory.invalidatePair(p);
+                }
+                for(var track:t.regionHistory.tracks())gapRequests.add(new GapRequest(p,track));
             }
         }
-        // Pre-contact state construction (§22). Silence alone never proves
-        // separation: plot-plot uses real Sable world AABBs; plot-world uses a
-        // complete, loaded, bounded world-collider clearance inspection.
+        // All unobserved regional candidates share one deterministic rotating
+        // cell budget, regardless of whether their Pair had other contacts.
+        int gapAttempted=0,gapDeferred=0,gapProved=0;
+        for(var request:localGapOrder(gapRequests,now)){
+            var t=tracked.get(request.pair());var track=request.track();
+            if(t==null||!t.regionHistory.tracks().contains(track)||track.lastSeen==now||track.lastGap==now)continue;
+            if(incompleteDimensions.contains(request.pair().dimension())){t.regionHistory.noteObservationIncomplete(track,now);continue;}
+            if(remainingLocalGapChecks[0]<=0){t.regionHistory.noteObservationIncomplete(track,now);gapDeferred++;continue;}
+            lastLocalGap=request;gapAttempted++;
+            RogTrace.context(request.pair().dimension(),-1,null,request.pair());
+            if(localRegionGap(server,request.pair(),track,worldBounds,remainingLocalGapChecks)){
+                t.regionHistory.separated(track,now);gapProved++;
+            }else t.regionHistory.noteObservationIncomplete(track,now);
+        }
+        RogTrace.clearContext();
+        if(RogTrace.periodic(Stage.R05,"REGION_PROOF_SUMMARY"))RogTrace.detail(Stage.R05,"REGION_PROOF_SUMMARY",
+                "requested={} attempted={} deferred={} proved={} cellReads={} capDimensions={} invalidDimensions={} policy=INDEPENDENT_GEOMETRY_ROUND_ROBIN",
+                gapRequests.size(),gapAttempted,gapDeferred,gapProved,256-remainingLocalGapChecks[0],cappedDimensions.size(),incompleteDimensions.size());
+        // Independent positive clearance can proceed even during Native cap.
+        // Invalid capture/transport remains a hard source fence.
         if(incompleteDimensions.isEmpty())prearmIndependentPairs(server,now,worldBounds,contacted,remainingClearanceChecks,remainingAtomicConfirmChecks,log);
         else if(incompleteDimensions.size()<worldBounds.size()){
             var reliableBounds=new HashMap<>(worldBounds);incompleteDimensions.forEach(reliableBounds::remove);

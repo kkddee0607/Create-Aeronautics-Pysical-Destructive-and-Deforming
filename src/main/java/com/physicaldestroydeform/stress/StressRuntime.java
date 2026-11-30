@@ -256,6 +256,10 @@ public final class StressRuntime {
         }
         journal.reserve(reservation);
         if(RogTrace.eventSlot(Stage.R11,"STRESS_ROOT_SUMMARY"))RogTrace.detail(Stage.R11,"STRESS_ROOT_SUMMARY","job={} roots={} reservedQ={} source=ORIGINAL_DAMAGE_PLANS seedProvenance=UNAVAILABLE",id,seeds.size(),reservation.reservedQ());
+        if(RogTrace.stageEnabled(Stage.R11))for(int i=0;i<ordered.size();i++){
+            if(!RogTrace.evidenceSlot(Stage.R11,"STRESS_SOURCE_LINK"))continue;
+            var origin=ordered.get(i);RogTrace.detail(Stage.R11,"STRESS_SOURCE_LINK","job={} sourceApplyId={} cell={} materialRevision={} sealedQ={} reservedQ={} policy=S0",id,origin.applyId(),origin.key(),origin.materialRevision(),origin.sealedQ(),seeds.get(i).q());
+        }
         if(RogTrace.sample(Stage.R11,"RESERVED"))RogTrace.detail(Stage.R11,"RESERVED","job={} roots={} Q={} created={} deadline={} materialGeneration={}",id,ordered.size(),reservation.reservedQ(),reservation.createdGameTick(),deadline(reservation),materials.generation());
         for(var origin:ordered)originJobs.put(origin.applyId(),id);
         add(journal.get(id),false);
@@ -638,6 +642,7 @@ public final class StressRuntime {
                 finally{workTime(WorkPhase.SEAL,sealStarted);}
                 var sealed=journal.get(job.id);job.finished=job.session.finished();
                 if(job.repairing){job.repairing=false;{ if(RogTrace.eventSlot(Stage.R11,"STRESS_REPLAY_SEALED"))RogTrace.detail(Stage.R11,"STRESS_REPLAY_SEALED","job={} publishedPrefix={} totalPlans={} pendingQ={} unusedQ={} originalDeadline={} QReissue=false",job.id,entry.plans().size(),sealed.plans().size(),sealed.ledger().pendingQ(),sealed.ledger().unusedQ(),deadline(r)); }}
+                if(sealed!=beforeSeal&&RogTrace.eventSlot(Stage.R11,"RESPONSE_SUMMARY"))RogTrace.detail(Stage.R11,"RESPONSE_SUMMARY","job={} policy=S0_ROOT_NODE_ONCE reservedQ={} directQ={} absorbedQ={} deformUnusedQ={} unusedQ={} pendingQ={} rootAndLoopBreakdown={} planCount={} actualCommit=NOT_IMPLIED",job.id,sealed.ledger().reservedQ(),sealed.ledger().directQ(),sealed.ledger().absorbedQ(),sealed.ledger().plasticUnusedQ(),sealed.ledger().unusedQ(),sealed.ledger().pendingQ(),job.session.unusedBreakdown(),sealed.plans().size());
                 if(sealed!=beforeSeal&&RogTrace.eventSlot(Stage.R11,"STRESS_UNUSED_BREAKDOWN"))RogTrace.detail(Stage.R11,"STRESS_UNUSED_BREAKDOWN","job={} scope=SESSION_SEALED unusedQ={} breakdown={} pendingQ={} depthDeferred={} nodeDeferred={} directionalFallbacks={} nodes={} restored={} actualCommit=NOT_IMPLIED",job.id,sealed.ledger().unusedQ(),job.session.unusedBreakdown(),sealed.ledger().pendingQ(),job.session.depthDeferred(),job.session.nodeDeferred(),job.session.directionFallbacks(),job.session.plannedNodes(),job.restoredFromDisk);
                 if(sealed==beforeSeal)sealWritesAvoided++;
                 else{

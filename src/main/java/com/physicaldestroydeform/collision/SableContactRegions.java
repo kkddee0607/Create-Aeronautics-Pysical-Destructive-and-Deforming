@@ -331,6 +331,7 @@ public final class SableContactRegions {
             var surfaceEvidence=new java.util.ArrayList<BilateralContactSurface.Match>();
             int pairRemaining=budget;
             var validFrames=new java.util.ArrayList<BilateralContactSurface.Frame>();
+            var authorizationFrames=new LinkedHashMap<NativeCollisionTelemetry.Contact,BilateralContactSurface.Frame>();
             if(remainingSurface[0]>0&&remainingSurface[1]>0){
                 int ordinal=0;boolean calibrationLogged=false;
                 for(var witness:visitedRecords){
@@ -345,13 +346,26 @@ public final class SableContactRegions {
                         }
                         continue;
                     }
-                    validFrames.add(frame);
+                    validFrames.add(frame);authorizationFrames.put(witness,frame);
                 }
                 if(!validFrames.isEmpty()){
+                    // Helpers must share a proved region and legacy source cohort.
+                    // Never use them in the fallback that establishes authorization.
+                    var helpers=new ArrayList<BilateralContactSurface.Helper>();
+                    if(collected.verified()&&!coverage.isEmpty())for(var entry:coverage.entrySet()){
+                        var c=entry.getKey();if(visitedRecords.contains(c))continue;
+                        var key=DcrtContactBatch.CoverageKey.of(c);if(key==null)continue;
+                        var frame=BilateralContactSurface.fromRecord(pair,c,c.serverTick(),directions.diagnosticPreFrames());
+                        if(frame==null)continue;
+                        var linked=authorizationFrames.entrySet().stream().filter(e->Objects.equals(coverage.get(e.getKey()),entry.getValue())
+                                &&key.equals(DcrtContactBatch.CoverageKey.of(e.getKey()))).map(Map.Entry::getValue).toList();
+                        if(!linked.isEmpty())helpers.add(new BilateralContactSurface.Helper(frame,linked));
+                    }
+                    if(RogTrace.evidenceSlot(Stage.R04,"EXACT_HELPER_SUMMARY"))RogTrace.detail(Stage.R04,"EXACT_HELPER_SUMMARY","authorizedFrames={} candidateHelpers={} policy=SAME_FRAME_COHORT_CLOSED_COMPONENT",validFrames.size(),helpers.size());
                     // All native anchors sharing an exact effect pose/face
                     // contribute to ONE traversal. Never rescan the same
                     // connected component once per solver witness.
-                    var found=BilateralContactSurface.reconstructAll(validFrames,surfaceReader,pairRemaining);
+                    var found=BilateralContactSurface.reconstructAll(validFrames,helpers,surfaceReader,pairRemaining);
                     surfacePairChecks=found.checks();
                     // Incomplete means *some* component failed, not that all
                     // independently closed components lost their shape proof.

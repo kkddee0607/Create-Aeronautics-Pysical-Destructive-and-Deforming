@@ -98,4 +98,19 @@ final class SuperFixBilateralSurfaceTest {
         var found=surface(false,true,true,0);assertTrue(found.incomplete());assertTrue(found.matches().isEmpty());
         assertEquals(roots(),SableContactRegions.mergeBilateralPairs(roots(),found.matches()));
     }
+    @Test void geometryOnlyHelperCannotCreateADisconnectedExactComponent(){
+        var records=contacts(false,0);
+        var auth=BilateralContactSurface.fromRecord(PAIR,records.getFirst(),5);
+        var distant=BilateralContactSurface.fromRecord(PAIR,records.getLast(),5);
+        var islands=new BilateralContactSurface.ShapeReader(){
+            public BilateralContactSurface.Cell get(int side,BlockPos p){
+                if(p.getY()!=(side==0?64:65)||!(p.getX()==0&&p.getZ()==0||p.getX()==4&&p.getZ()==4))return null;
+                return new BilateralContactSurface.Cell(target(side,p.getX(),p.getZ()),p,List.of(CUBE));
+            }
+            public boolean exposed(int side,FrameMath.Vec p,com.physicaldestroydeform.deform.MovePlan.SignedAxes axis){return true;}
+        };
+        var result=BilateralContactSurface.reconstructAll(List.of(auth),List.of(new BilateralContactSurface.Helper(distant,List.of(auth))),islands,32768);
+        assertEquals(1,result.matches().size());
+        assertEquals(target(0,0,0),result.matches().getFirst().a());
+    }
 }

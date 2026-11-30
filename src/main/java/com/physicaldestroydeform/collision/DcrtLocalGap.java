@@ -111,6 +111,7 @@ final class DcrtLocalGap {
     static boolean separated(List<Vec> face,Pose a,int normal,List<Vec> box,Pose b){
         var aa=AXES.stream().map(a::toWorldVector).toList();var bb=AXES.stream().map(b::toWorldVector).toList();
         if(axisGap(face,box,aa.get(normal)))return true;
+        for(int i=0;i<3;i++)if(i!=normal&&axisGap(face,box,aa.get(i)))return true;
         for(var n:bb)if(axisGap(face,box,n))return true;
         for(int i=0;i<3;i++)if(i!=normal)for(var n:bb)if(axisGap(face,box,aa.get(i).cross(n)))return true;
         return false;

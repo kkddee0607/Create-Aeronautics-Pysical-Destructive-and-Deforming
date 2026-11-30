@@ -120,6 +120,12 @@ final class DirectionalContactRegions {
         t.observed=true;
     }
     void fullSeparation(long tick){for(var t:tracks)separated(t,tick);}
+    /** Missing native coverage is not a refutation of a current independent
+     * positive endpoint proof. Unproved samples still break the gap chain. */
+    void noteObservationIncomplete(Track t,long tick){
+        if(t!=null&&t.lastGap==tick&&(t.phase==Phase.COOLING||t.phase==Phase.ARMED))return;
+        unknown(t,tick);
+    }
     void incomplete(long tick){for(var t:tracks){
         // A transport failure cannot spend a credit. Retain only the possibility
         // of a new, independently proved approach for an unspent region.

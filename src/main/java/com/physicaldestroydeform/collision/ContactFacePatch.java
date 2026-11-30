@@ -276,10 +276,9 @@ final class ContactFacePatch {
         var unique=new LinkedHashMap<Point,Anchor>();
         for(var a:anchors){work.charge();var old=unique.putIfAbsent(a.a(),a);if(old!=null&&!old.b().equals(a.b())){work.failure("PATCH_DUPLICATE_A_CONFLICT");return null;}}
         var points=new ArrayList<>(unique.values());if(points.size()<5){work.failure("PATCH_PARTIAL_INDEPENDENT_ANCHORS");return null;}
-        // Retain the proven leave-one-out path, then test bounded, spatially
-        // spread noncollinear triples for multiple outliers. Never change FIT.
-        var trials=new ArrayList<List<Anchor>>();
-        for(int i=0;i<Math.min(points.size(),64);i++){var trial=new ArrayList<>(points);trial.remove(i);trials.add(trial);}
+        // Preserve both model families within the original 64-trial cap.
+        // Generate leave-one-out lazily; 64 anchors must not starve triples.
+        var triples=new ArrayList<List<Anchor>>();
         var spread=new ArrayList<Anchor>();spread.add(points.getFirst());
         while(spread.size()<Math.min(8,points.size())){
             Anchor best=null;double distance=-1;
@@ -289,12 +288,19 @@ final class ContactFacePatch {
             if(best==null)break;spread.add(best);
         }
         outer:for(int i=0;i<spread.size();i++)for(int j=i+1;j<spread.size();j++)for(int k=j+1;k<spread.size();k++){
-            if(trials.size()>=64)break outer;work.charge();
+            if(triples.size()>=64)break outer;work.charge();
             if(Math.abs(cross(spread.get(i).a(),spread.get(j).a(),spread.get(k).a()))>MIN_TRIANGLE)
-                trials.add(List.of(spread.get(i),spread.get(j),spread.get(k)));
+                triples.add(List.of(spread.get(i),spread.get(j),spread.get(k)));
         }
         Consensus best=null;boolean conflict=false;
-        for(var trial:trials){
+        int leave=0,triple=0;
+        for(int i=0;i<64&&(leave<points.size()||triple<triples.size());i++){
+            List<Anchor> trial;
+            if(triple<triples.size()&&(i%2==0||leave>=points.size())){
+                trial=triples.get(triple++);work.outcomes.merge("PATCH_TRIAL_TRIPLE",1,Integer::sum);
+            }else{
+                trial=new ArrayList<>(points);trial.remove(leave++);work.outcomes.merge("PATCH_TRIAL_LEAVE_ONE_OUT",1,Integer::sum);
+            }
             work.charge();var map=fit(trial,g,work);if(map==null)continue;
             var inliers=new ArrayList<Anchor>();for(var a:points){work.charge();if(agrees(map,a))inliers.add(a);}
             if(inliers.size()<4||inliers.size()*2<=points.size()||inliers.stream().map(Anchor::b).distinct().count()<4)continue;

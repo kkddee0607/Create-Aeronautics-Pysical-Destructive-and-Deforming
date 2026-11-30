@@ -150,4 +150,16 @@ class AstraFixContactPatchTest {
         var fit=model(r,surface(5,5,false,false),32768);assertEquals(25,fit.pairs().size());
         assertFalse(fit.coveredA().containsKey(r.get(6)));assertFalse(fit.coveredA().containsKey(r.get(7)));
     }
+    @Test void sixtyFourAnchorsLeaveRoomForTripleModels(){
+        var records=new ArrayList<Contact>();
+        for(int x=0;x<8;x++)for(int z=0;z<8;z++){
+            double offset=x==z&&x>=2&&x<=5?.25:0;
+            records.add(witness(x+.5,z+.5,x+.5+offset,z+.5,1,3000));
+        }
+        var r=model(records,surface(8,8,false,false),32768);
+        assertEquals(64,r.pairs().size(),r.outcomes().toString());
+        int leave=r.outcomes().getOrDefault("PATCH_TRIAL_LEAVE_ONE_OUT",0);
+        int triple=r.outcomes().getOrDefault("PATCH_TRIAL_TRIPLE",0);
+        assertTrue(leave>0&&triple>0);assertTrue(leave+triple<=64);
+    }
 }

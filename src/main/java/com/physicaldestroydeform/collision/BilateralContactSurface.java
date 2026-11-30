@@ -65,6 +65,11 @@ final class BilateralContactSurface {
         MovePlan.SignedAxes inward(int side){return side==0?inwardA:inwardB;}
         FrameMath.Vec contact(int side){return side==0?contactA:contactB;}
     }
+    /** Helper has no independent impulse authority. Its closed component must
+     * include a proved authorization anchor from the same source cohort. */
+    record Helper(Frame frame,List<Frame> authorization){
+        Helper { Objects.requireNonNull(frame); authorization=List.copyOf(authorization); }
+    }
     private record Pair(BlockPos a,BlockPos b) {}
     record Point(double x,double y) {}
     private record Rect(double u0,double v0,double u1,double v1) {}
@@ -215,10 +220,20 @@ final class BilateralContactSurface {
      * never publish a partial F seed set. Previously completed components remain
      * certified if a later component exhausts its budget. */
     static Result reconstructAll(List<Frame> frames,ShapeReader source,int maxChecks){
+        return reconstructAll(frames,List.of(),source,maxChecks);
+    }
+    static Result reconstructAll(List<Frame> frames,List<Helper> helpers,ShapeReader source,int maxChecks){
         if(frames==null||frames.isEmpty()||source==null||maxChecks<1)
             return new Result(List.of(),0,false,"NO_FRAME");
         var groups=new LinkedHashMap<FrameKey,List<Frame>>();
         for(var f:frames)if(f!=null)groups.computeIfAbsent(new FrameKey(f),k->new ArrayList<>()).add(f);
+        var helperGroups=new LinkedHashMap<FrameKey,List<Helper>>();
+        for(var helper:helpers){
+            var key=new FrameKey(helper.frame());var authorized=groups.get(key);
+            if(authorized==null)continue;
+            var linked=helper.authorization().stream().filter(authorized::contains).toList();
+            if(!linked.isEmpty())helperGroups.computeIfAbsent(key,k->new ArrayList<>()).add(new Helper(helper.frame(),linked));
+        }
         var completed=new LinkedHashSet<Match>();
         int checked=0;boolean incomplete=false;
         for(var group:groups.values()){
@@ -226,7 +241,7 @@ final class BilateralContactSurface {
                 incomplete=true;if(RogTrace.sample(Stage.R04,"SURFACE_GROUP_BUDGET"))RogTrace.detail(Stage.R04,"SURFACE_GROUP_BUDGET","checked={} maxChecks={} completedPairs={} maxPairs={}",checked,maxChecks,completed.size(),MAX_PAIRS);break;
             }
             var search=new Search(group.getFirst(),source,maxChecks-checked,MAX_PAIRS-completed.size());
-            completed.addAll(search.run(group));
+            completed.addAll(search.run(group,helperGroups.getOrDefault(new FrameKey(group.getFirst()),List.of())));
             checked+=search.checks;
             if(search.incomplete||search.anyIncomplete)incomplete=true;
             if(source.budgetExhausted())break;
@@ -294,13 +309,26 @@ final class BilateralContactSurface {
             if(pass){queued.add(p);frontier.add(p);}
             return pass;
         }
-        List<Match> run(List<Frame> anchors){
+        List<Match> run(List<Frame> anchors,List<Helper> helpers){
+            for(var witness:anchors)visit(witness,List.of());
+            for(var helper:helpers)visit(helper.frame(),helper.authorization());
+            return new ArrayList<>(complete.values());
+        }
+        private boolean authorizedComponent(List<Frame> authorization){
+            if(authorization.isEmpty())return true;
+            for(var witness:authorization)for(var pa:SableConsumerTargets.cells(witness.contactA()))for(var pb:SableConsumerTargets.cells(witness.contactB())){
+                if(checks>=maxChecks){incomplete=true;return false;}
+                checks++;
+                if(active.containsKey(new Pair(pa,pb))&&anchorFace(witness,cellsA.get(pa),0)&&anchorFace(witness,cellsB.get(pb),1))return true;
+            }
+            return false;
+        }
+        private void visit(Frame witness,List<Frame> authorization){
             // Each anchor seeds its own connected component. Completed components
             // stay cached, so 100 witnesses on one face do NOT rescan it 100 times.
-            for(var witness:anchors){
                 if(incomplete){
                     anyIncomplete=true;
-                    if(source.budgetExhausted()||checks>=maxChecks||complete.size()>=maxPairs)break;
+                    if(source.budgetExhausted()||checks>=maxChecks||complete.size()>=maxPairs)return;
                     // Discard only the unfinished traversal. Previously closed
                     // components remain immutable; unknown cells remain unknown.
                     incomplete=false;active.clear();queued.clear();frontier.clear();
@@ -318,11 +346,10 @@ final class BilateralContactSurface {
                         drain();
                         if(incomplete){if(RogTrace.sample(Stage.R04,"COMPONENT_DISCARDED"))RogTrace.detail(Stage.R04,"COMPONENT_DISCARDED","anchorA={} anchorB={} discardedPairs={} priorCertified={} checks={}",pa,pb,active.size(),complete.size(),checks);failedComponents.addAll(queued);failedComponents.add(anchor);active.clear();frontier.clear();break;}
                         if(RogTrace.sample(Stage.R04,"COMPONENT_CLOSED"))RogTrace.detail(Stage.R04,"COMPONENT_CLOSED","anchorA={} anchorB={} pairs={} checked={}",pa,pb,active.size(),checks);
-                        complete.putAll(active); // ONLY a closed, fully inspected component.
+                        if(authorizedComponent(authorization))complete.putAll(active); // ONLY a closed, source-linked component.
+                        else if(RogTrace.evidenceSlot(Stage.R04,"EXACT_HELPER_UNLINKED"))RogTrace.detail(Stage.R04,"EXACT_HELPER_UNLINKED","pairs={} authority=NONE",active.size());
                     }
                 }
-            }
-            return new ArrayList<>(complete.values());
         }
         private void drain(){
             while(!frontier.isEmpty()&&!incomplete){

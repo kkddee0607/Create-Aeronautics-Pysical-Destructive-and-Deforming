@@ -13,4 +13,9 @@ enum NativeObservationQuality {
         return COMPLETE;
     }
     boolean complete(){return this==COMPLETE;}
+    /** Coverage is not validity of an actually delivered record. The latter
+     * still requires a complete capture, mass epoch and per-record audit. */
+    boolean positiveRecordsUsable(boolean massValid){return massValid&&(this==COMPLETE||this==NATIVE_POLL_CAP);}
+    /** A capped poll does not invalidate a separately read current shape. */
+    boolean independentGeometryUsable(){return this==COMPLETE||this==NATIVE_POLL_CAP;}
 }

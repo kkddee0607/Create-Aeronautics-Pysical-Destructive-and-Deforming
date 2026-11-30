@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-duoDCRTFix'
+version = '0.6.1-duoDCRTFix2'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-duoDCRTFix'
+            'PDD-Revision': '0.6.1-duoDCRTFix2'
         ])
     }
 }
@@ -89,7 +89,7 @@ jar {
         systemProperty 'pdd.logs', channels
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
-            ['collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+            ['collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
@@ -99,4 +99,11 @@ jar {
         reports.junitXml.required = true
         testLogging { events 'failed', 'skipped'; exceptionFormat = 'full' }
     }
+}
+
+// Full gate plus identical focused fixtures in independent diagnostics JVMs.
+tasks.register('duoDcrtFix2Check') {
+    group = 'verification'
+    description = 'Full regression and focused DCRT diagnostics ON/OFF checks'
+    dependsOn tasks.named('test'), tasks.named('duoDcrtTest'), tasks.named('duoDcrtLogOffTest')
 }

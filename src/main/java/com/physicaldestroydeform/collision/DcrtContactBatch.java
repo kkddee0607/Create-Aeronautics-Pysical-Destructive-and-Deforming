@@ -8,7 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.phys.AABB;
 import java.util.*;
-import java.util.function.Predicate;
+import java.util.function.Consumer;
 import static com.physicaldestroydeform.collision.GameImpactCredit.*;
 import static com.physicaldestroydeform.collision.FrameMath.*;
 
@@ -113,7 +113,7 @@ final class DcrtContactBatch {
     }
     static DcrtContactBatch select(MinecraftServer server,Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
                                    long tick,long now,boolean complete,boolean fullPairArmed,Settings settings,
-                                   DirectionalContactRegions history,Predicate<DirectionalContactRegions.Track> localGap){
+                                   DirectionalContactRegions history,Consumer<DirectionalContactRegions.Track> requestLocalGap){
         boolean nativeCap=records.stream().anyMatch(Contact::capSaturated);
         if(!complete||records.isEmpty()||records.size()>DirectionalContactRegions.MAX_WITNESSES||nativeCap){
             if(RogTrace.periodic(Stage.R05,"DCRT_BUDGET"))RogTrace.detail(Stage.R05,"DCRT_BUDGET","records={} complete={} nativeCap={} reason=UNKNOWN_SOURCE_NO_REARM",records.size(),complete,nativeCap);
@@ -302,11 +302,11 @@ final class DcrtContactBatch {
             }
         }
         if(spatialWork.exhausted())return incomplete(history,now,records);
+        if(accepted.stream().flatMap(p->p.candidate.tracks.stream()).anyMatch(t->t.ambiguousTick==now))return incomplete(history,now,records);
         for(var track:history.tracks())if(track.lastSeen!=now){
-            if(!anyUnknown&&localGap.test(track)){history.separated(track,now);if(RogTrace.sample(Stage.R05,"DCRT_SEPARATION"))RogTrace.detail(Stage.R05,"DCRT_SEPARATION","region={} gapSamples={} state={}",track.id,track.gaps,track.phase);}
+            if(!anyUnknown)requestLocalGap.accept(track);
             else history.unknown(track,now);
         }
-        if(accepted.stream().flatMap(p->p.candidate.tracks.stream()).anyMatch(t->t.ambiguousTick==now))return incomplete(history,now,records);
         int excluded=0;double excludedPeak=0;for(var c:records)if(!admitted.contains(c)){excluded++;excludedPeak=Math.max(excludedPeak,c.rawImpactScalar());}
         if(!accepted.isEmpty()&&RogTrace.eventSlot(Stage.R05,"DCRT_EXCLUDED_SUPPORT"))RogTrace.detail(Stage.R05,"DCRT_EXCLUDED_SUPPORT","observedRegions={} approvedRegions={} excludedRecords={} excludedPeak={} unknown={}",groups.size(),accepted.size(),excluded,excludedPeak,anyUnknown);
         return new DcrtContactBatch(accepted,restingOnly&&!anyUnknown,groups.size(),excluded,anyUnknown?excluded:0,excludedPeak);
