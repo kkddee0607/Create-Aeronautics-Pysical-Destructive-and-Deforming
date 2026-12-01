@@ -20,29 +20,38 @@ final class DcrtLocalGap {
     }
     @FunctionalInterface interface Reader {Cell read(String owner,BlockPos pos);}
     private record Key(String owner,BlockPos pos){}
+    /** Scope: one dimension, one server processing tick, no intervening mutation. */
+    static final class CaptureCache {
+        private final Map<Key,Cell> cells=new HashMap<>();
+        private final int[] geometryBudget;
+        CaptureCache(int[] geometryBudget){this.geometryBudget=Objects.requireNonNull(geometryBudget);}
+    }
     private static final class Work {
-        final Reader reader;final int[] budget;final Map<Key,Cell> cache=new HashMap<>();int geometry;
-        Work(Reader reader,int[] budget){this.reader=reader;this.budget=budget;}
+        final Reader reader;final int[] budget;final CaptureCache shared;final Map<Key,Cell> cache;int geometry;
+        Work(Reader reader,int[] budget,CaptureCache shared){this.reader=reader;this.budget=budget;this.shared=shared;this.cache=shared.cells;}
         Cell read(String owner,BlockPos pos){
-            var k=new Key(owner,pos);if(cache.containsKey(k))return cache.get(k);
+            charge();var k=new Key(owner,pos);if(cache.containsKey(k)){var old=cache.get(k);if(old==null)throw new Unknown();return old;}
             if(budget[0]<=0)throw new Limit();budget[0]--;
-            var c=reader.read(owner,pos);cache.put(k,c);
+            var c=reader.read(owner,pos);
             if(c==null||c.target()==null&&!c.boxes().isEmpty()||c.target()!=null&&c.boxes().isEmpty())throw new Unknown();
             if(c.boxes().size()>DcrtSpatialFootprint.LIMIT)throw new Limit();
             for(var b:c.boxes())if(!bounded(b))throw new Unknown();
-            return c;
+            cache.put(k,c);return c;
         }
-        void charge(){if(++geometry>DcrtSpatialFootprint.WORK_LIMIT)throw new Limit();}
+        void charge(){if(++geometry>DcrtSpatialFootprint.WORK_LIMIT||shared.geometryBudget[0]<=0)throw new Limit();shared.geometryBudget[0]--;}
     }
     private static final class Limit extends RuntimeException{@Override public synchronized Throwable fillInStackTrace(){return this;}}
     private static final class Unknown extends RuntimeException{@Override public synchronized Throwable fillInStackTrace(){return this;}}
     static boolean rigid(Pose p){return p!=null&&p.valid()&&Math.abs(p.scale().x()-1)<EPS&&Math.abs(p.scale().y()-1)<EPS&&Math.abs(p.scale().z()-1)<EPS;}
     static boolean compatible(Pose p,Pose old){return rigid(p)&&rigid(old)&&p.rotationPoint().minus(old.rotationPoint()).squareLength()<=EPS*EPS;}
     static Result prove(DcrtSpatialFootprint.Surface surface,Pose a,Pose b,Reader reader,int[] budget){
+        return prove(surface,a,b,reader,budget,new CaptureCache(new int[]{DcrtSpatialFootprint.WORK_LIMIT}));
+    }
+    static Result prove(DcrtSpatialFootprint.Surface surface,Pose a,Pose b,Reader reader,int[] budget,CaptureCache shared){
         if(!rigid(a)||!rigid(b))return Result.INVALID_POSE;
         if(surface==null||!surface.valid())return Result.UNKNOWN_SHAPE;
         try{
-            var work=new Work(reader,budget);
+            var work=new Work(reader,budget,shared);
             // Prove BOTH old contact domains have cleared all opposite geometry.
             String ownerA=surface.a().getFirst().target().ownerKey(),ownerB=surface.b().getFirst().target().ownerKey();
             if(ownerA.equals(ownerB))return Result.UNKNOWN_SHAPE;

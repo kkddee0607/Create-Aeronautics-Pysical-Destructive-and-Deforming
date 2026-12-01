@@ -138,6 +138,7 @@ public final class TargetDirections {
         if(prior!=null&&!prior.equals(value))veto(target);
     }
     public void trace(ForcePropagation.Trace event){
+        if(event instanceof ForcePropagation.MixedDirections mixed)veto(mixed.target());
         if(event instanceof ForcePropagation.Node node&&node.decision().equals("SAFETY_MIXED_REGION_DIRECTION"))veto(node.target());
         if(event instanceof ForcePropagation.Edge edge&&!original.contains(edge.child())) {
             // The receiving owner's lattice may be rotated. A propagated F

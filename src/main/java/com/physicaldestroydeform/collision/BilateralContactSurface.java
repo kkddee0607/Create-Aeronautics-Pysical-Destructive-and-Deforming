@@ -85,13 +85,19 @@ final class BilateralContactSurface {
         return fromRecord(pair,record,tick,List.of());
     }
     static Frame fromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre) {
-        return frameFromRecord(pair,record,tick,pre,false);
+        return frameFromRecord(pair,record,tick,pre,false,null);
     }
     /** Only local anchor interpretation: never a reconstructed solver pose. */
     static Frame patchFrame(GameImpactCredit.Pair pair,Contact record,long tick){
-        return frameFromRecord(pair,record,tick,List.of(),true);
+        return frameFromRecord(pair,record,tick,List.of(),true,null);
     }
-    private static Frame frameFromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,boolean localPatch) {
+    static Frame fromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,ShapeReader shapes){
+        return frameFromRecord(pair,record,tick,pre,false,shapes);
+    }
+    static Frame patchFrame(GameImpactCredit.Pair pair,Contact record,long tick,ShapeReader shapes){
+        return frameFromRecord(pair,record,tick,List.of(),true,shapes);
+    }
+    private static Frame frameFromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,boolean localPatch,ShapeReader shapes) {
         if(pair==null||record==null){if(RogTrace.sample(Stage.R03,"RECORD_MISSING"))RogTrace.detail(Stage.R03,"RECORD_MISSING","pair={} recordPresent={}",pair,record!=null);return null;}
         if(record.serverTick()!=tick){if(RogTrace.sample(Stage.R03,"RECORD_TICK_MISMATCH"))RogTrace.detail(Stage.R03,"RECORD_TICK_MISMATCH","actual={} expected={}",record.serverTick(),tick);return null;}
         if(record.rawImpactScalar()<=0){if(RogTrace.sample(Stage.R03,"RECORD_NONPOSITIVE"))RogTrace.detail(Stage.R03,"RECORD_NONPOSITIVE","scalar={}",record.rawImpactScalar());return null;}
@@ -111,7 +117,22 @@ final class BilateralContactSurface {
             double opposition=worldA.dot(worldB);
             if(!localPatch&&opposition>-.80){if(RogTrace.sample(Stage.R03,"NATIVE_NORMAL_OPPOSITION"))RogTrace.detail(Stage.R03,"NATIVE_NORMAL_OPPOSITION","dot={} limit=-0.80 normalA={} normalB={}",opposition,worldA,worldB);return null;} // Candidate hint, not face proof.
             var aa=axis(rawA,tick);var bb=axis(rawB,tick);
-            if(aa==null||bb==null){if(RogTrace.sample(Stage.R03,"DOMINANT_AXIS"))RogTrace.detail(Stage.R03,"DOMINANT_AXIS","localNormalA={} localNormalB={} min=0.75",rawA,rawB);return null;}
+            if(aa==null||bb==null){
+                // A noisy/oblique native normal cannot select one grid face. Enumerate
+                // actual local exposed faces instead. Ambiguous candidates never acquire
+                // geometry authority; the original direct targets remain unchanged.
+                if(shapes==null)return null;
+                var axesA=featureAxes(a,b,localA,localB,rawA,tick,0,shapes);
+                var axesB=featureAxes(a,b,localA,localB,rawB,tick,1,shapes);
+                var candidates=new ArrayList<Frame>();
+                for(var x:axesA)for(var y:axesB){
+                    if(!localPatch&&a.toWorldNormal(outward(x)).dot(b.toWorldNormal(outward(y)))>-FACE_OPPOSITION)continue;
+                    candidates.add(new Frame(a,b,x,y,localA,localB));
+                }
+                if(RogTrace.sample(Stage.R03,"FEATURE_RESOLUTION"))RogTrace.detail(Stage.R03,"FEATURE_RESOLUTION","axesA={} axesB={} pairs={} patch={} authority=GEOMETRY_ONLY",axesA.size(),axesB.size(),candidates.size(),localPatch);
+                if(shapes.budgetExhausted()||candidates.size()!=1)return null;
+                aa=candidates.getFirst().inwardA();bb=candidates.getFirst().inwardB();
+            }
             // The two native witnesses are independent local anchors, not an
             // assertion that their effect-phase world positions coincide.
             var frame=new Frame(a,b,aa,bb,localA,localB);
@@ -121,6 +142,32 @@ final class BilateralContactSurface {
                     "aSide={} bSide={} localA={} localB={} axisA={} axisB={} dot={} normalSweep={}",aSide,bSide,localA,localB,aa,bb,opposition,sweep);
             return new Frame(a,b,aa,bb,localA,localB,sweep);
         } catch(RuntimeException invalid){if(RogTrace.sample(Stage.R03,"FRAME_EXCEPTION"))RogTrace.detail(Stage.R03,"FRAME_EXCEPTION","type={}",invalid.getClass().getName());return null;}
+    }
+    private static List<MovePlan.SignedAxes> featureAxes(FrameMath.Pose a,FrameMath.Pose b,FrameMath.Vec pa,FrameMath.Vec pb,
+            FrameMath.Vec normal,long tick,int side,ShapeReader source){
+        var point=side==0?pa:pb;
+        var positions=SableConsumerTargets.cells(point);
+        var out=new ArrayList<MovePlan.SignedAxes>(3);
+        var budget=new FaceBudget();
+        for(var axis:ContactFeatureResolver.axes(normal,tick)){
+            var f=new Frame(a,b,axis,axis,pa,pb);
+            boolean found=false;
+            for(var pos:positions){
+                if(!budget.charge()||source.budgetExhausted())return List.of();
+                var cell=source.get(side,pos);
+                if(cell==null){if(source.unresolvedCell(side,pos))return List.of();continue;}
+                if(!anchorFace(f,cell,side))continue;
+                var faces=exteriorFaces(f,source,cell,side,budget);
+                boolean uncertain=source.takeUncertainExterior();
+                if(faces==null||uncertain||source.budgetExhausted())return List.of();
+                for(var face:faces){
+                    if(!budget.charge())return List.of();
+                    if(ContactFeatureResolver.containsFace(point,pos,face,axis,PENETRATION))found=true;
+                }
+            }
+            if(found)out.add(axis);
+        }
+        return List.copyOf(out);
     }
     private static FrameMath.Vec outward(MovePlan.SignedAxes axis){
         return new FrameMath.Vec(-axis.x(),-axis.y(),-axis.z());

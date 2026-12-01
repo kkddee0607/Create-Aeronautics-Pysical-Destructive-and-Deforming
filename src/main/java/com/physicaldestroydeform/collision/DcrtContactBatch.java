@@ -35,6 +35,7 @@ final class DcrtContactBatch {
     private final int observed,excluded,unknown;
     private final double excludedPeak;
     private Map<Target,ForcePropagation.Orientation> seedDirections=Map.of();
+    private Map<ContactCreditLedger.SeedContact,List<ForcePropagation.Orientation>> seedContacts=Map.of();
     private SableContactRegions.Result expanded;
     private DcrtContactBatch(List<Part> parts,boolean secondarySafe,int observed,int excluded,int unknown,double excludedPeak){
         this.parts=List.copyOf(parts);this.secondarySafe=secondarySafe;this.observed=observed;this.excluded=excluded;this.unknown=unknown;this.excludedPeak=excludedPeak;
@@ -65,6 +66,7 @@ final class DcrtContactBatch {
     SableContactRegions.Result direct(){return direct;}
     TargetDirections directions(){return directions;}
     Map<Target,ForcePropagation.Orientation> seedDirections(){return seedDirections;}
+    Map<ContactCreditLedger.SeedContact,List<ForcePropagation.Orientation>> seedContacts(){return seedContacts;}
     NativeEffectDirection.Result normal(){return parts.size()==1?parts.getFirst().candidate.normal:NativeEffectDirection.unknown(parts.isEmpty()?"DCRT_NO_APPROVAL":"DCRT_MULTIPLE_REGION_DIRECTIONS");}
     double peak(){return records.stream().mapToDouble(Contact::rawImpactScalar).max().orElse(0);}
     List<ObservedForce> forces(){
@@ -75,18 +77,24 @@ final class DcrtContactBatch {
     SableContactRegions.Result expand(Pair pair){
         if(expanded!=null)return expanded;
         var results=new ArrayList<SableContactRegions.Result>();var orientations=new HashMap<Target,ForcePropagation.Orientation>();
+        var contacts=new HashMap<ContactCreditLedger.SeedContact,LinkedHashSet<ForcePropagation.Orientation>>();
         for(var part:parts){
             var result=part.prepared.expand();
             results.add(result);directions.mergeFrom(part.directions);
             for(var r:result.regions()){
-                if(r.a()!=null)mergeDirection(orientations,r.a(),part.candidate.normal.forOwner(pair.a().stableKey()));
-                if(r.b()!=null)mergeDirection(orientations,r.b(),part.candidate.normal.forOwner(pair.b().stableKey()));
+                if(r.a()!=null){var n=part.candidate.normal.forOwner(pair.a().stableKey());mergeDirection(orientations,r.a(),n);
+                    contacts.computeIfAbsent(new ContactCreditLedger.SeedContact(r.a(),r.b()==null?r.opposingCandidates():List.of(r.b())),k->new LinkedHashSet<>()).add(n);}
+                if(r.b()!=null){var n=part.candidate.normal.forOwner(pair.b().stableKey());mergeDirection(orientations,r.b(),n);
+                    contacts.computeIfAbsent(new ContactCreditLedger.SeedContact(r.b(),r.a()==null?r.opposingCandidates():List.of(r.a())),k->new LinkedHashSet<>()).add(n);}
             }
         }
         orientations.forEach((target,n)->{if("DCRT_CONFLICT".equals(n.evidence()))directions.denyMixedSeed(target);});
         expanded=combine(results);
         var seeds=new HashSet<Target>();for(var r:expanded.regions()){if(r.a()!=null)seeds.add(r.a());if(r.b()!=null)seeds.add(r.b());}
         orientations.keySet().retainAll(seeds);seedDirections=Map.copyOf(orientations);
+        var byContact=new HashMap<ContactCreditLedger.SeedContact,List<ForcePropagation.Orientation>>();
+        contacts.forEach((k,v)->{if(seeds.contains(k.target()))byContact.put(k,List.copyOf(v));});
+        seedContacts=Map.copyOf(byContact);
         return expanded;
     }
     void inputLog(long episode,double peak){
@@ -403,11 +411,14 @@ final class DcrtContactBatch {
     private static List<DcrtSpatialFootprint.Face> sourceFaces(Pair pair,Contact c,boolean onA,OwnerResolver.NativeAuditBatch batch,DcrtSpatialFootprint.Work work){
         String owner=(onA?pair.a():pair.b()).stableKey();int source=SableConsumerTargets.sourceSide(owner,c,pair.dimension());
         if(source==0)return null;
-        var axis=SableConsumerTargets.identityAxis(c,source==1);var ws=witnesses(owner,c,source==1,batch);
-        if(axis==null||ws==null||ws.isEmpty()||Math.abs(axis.x())+Math.abs(axis.y())+Math.abs(axis.z())!=1)return null;
-        int i=axis.x()!=0?0:axis.y()!=0?1:2;int sign=axis.x()+axis.y()+axis.z();
+        var axes=ContactFeatureResolver.axes(c,source==1);var ws=witnesses(owner,c,source==1,batch);
+        if(axes.isEmpty()||ws==null||ws.isEmpty())return null;
         var point=SableConsumerTargets.candidate(c,source==1);var out=new LinkedHashSet<DcrtSpatialFootprint.Face>();
-        for(var witness:ws)for(var box:witness.boxes){if(!work.charge(1))return null;var face=DcrtSpatialFootprint.Face.of(witness.target,witness.pos,box,i,sign);if(face.contains(point,new Vec(0,0,0),SableConsumerTargets.EPSILON))out.add(face);if(out.size()>MAX_FOOTPRINT)return null;}
+        for(var axis:axes)for(var witness:ws){
+            if(!batch.targetFace(owner,witness.pos,point,axis))continue;
+            int i=axis.x()!=0?0:axis.y()!=0?1:2;int sign=axis.x()+axis.y()+axis.z();
+            for(var box:witness.boxes){if(!work.charge(1))return null;var face=DcrtSpatialFootprint.Face.of(witness.target,witness.pos,box,i,sign);if(face.contains(point,new Vec(0,0,0),SableConsumerTargets.EPSILON))out.add(face);if(out.size()>MAX_FOOTPRINT)return null;}
+        }
         return out.isEmpty()?null:List.copyOf(out);
     }
     private static double peakOf(List<Contact> records){return records.stream().mapToDouble(Contact::rawImpactScalar).max().orElse(0);}
@@ -483,8 +494,8 @@ final class DcrtContactBatch {
         return Double.isFinite(minA)&&Double.isFinite(maxB)&&Double.isFinite(gap)&&gap>RealFixBoundsEvidence.APPROACH_DELTA;
     }
     private static List<Witness> witnesses(String owner,Contact record,boolean a,OwnerResolver.NativeAuditBatch batch){
-        var point=SableConsumerTargets.candidate(record,a);var axis=SableConsumerTargets.identityAxis(record,a);
-        if(point==null||axis==null)return List.of();
+        var point=SableConsumerTargets.candidate(record,a);var axes=ContactFeatureResolver.axes(record,a);
+        if(point==null||axes.isEmpty())return List.of();
         var found=new ArrayList<Witness>();
         for(var pos:SableConsumerTargets.cells(point)){
             if(!batch.cached(owner,pos))return null;
@@ -493,7 +504,7 @@ final class DcrtContactBatch {
                 if(!OwnerResolver.knownNoShape(checked))return null;
                 continue;
             }
-            if(!batch.contains(owner,pos,point,1e-6)||!batch.targetFace(owner,pos,point,axis))continue;
+            if(!batch.contains(owner,pos,point,1e-6)||axes.stream().noneMatch(axis->batch.targetFace(owner,pos,point,axis)))continue;
             var k=checked.key();var target=new Target(owner,k.x()+","+k.y()+","+k.z(),k.fingerprint());
             var boxes=batch.boxes(owner,pos);if(boxes.isEmpty()||boxes.size()>MAX_GAP_BOXES)return null;
             found.add(new Witness(target,pos,boxes));

@@ -50,7 +50,8 @@ public final class ForcePropagation {
     public record Share(GameImpactCredit.Target target, double allocatedF,
                         double rawQ, double finalQ, int layer, int elasticityPercent) {}
     /** Ephemeral proof of an actual forwarded payment. Never store this in a persistent credit. */
-    public sealed interface Trace permits Edge, Receipt, Node, Cutoff {}
+    public sealed interface Trace permits Edge, Receipt, Node, Cutoff, MixedDirections {}
+    public record MixedDirections(GameImpactCredit.Target target) implements Trace {}
     public record Edge(GameImpactCredit.Target parent, GameImpactCredit.Target child,
                        int layer, double parentReceivedF, double parentLocalF,
                        double parentOutgoingF, double directionWeight, double sentF) implements Trace {}
@@ -260,19 +261,38 @@ public final class ForcePropagation {
     // not a synthetic contact-hull or hard-coded cone radius, to bound spread.
     private static final double GEOMETRY_EPS=1.0e-10;
 
+    // Bound directional state independently of the cell cap. A capped component
+    // remains a conservative unresolved directional contribution, not a new F.
+    private static final int MAX_COMPONENTS=DirectionalContactRegions.MAX_TRACKS;
+    private record Component(Orientation orientation,int crossDepth) {}
+    private record Route(Flow node,Orientation direction,int crossDepth,double amount) {}
     private static final class Flow {
         final GameImpactCredit.Target target;
         final int x,y,z,depth,elasticity;
         int crossDepth;
         Orientation direction;
-        boolean conflictingDirection;
+        java.util.LinkedHashMap<Component,Double> components;
+        double overflowF;
+        void addComponent(Orientation orientation,int depth,double amount){
+            if(components==null)components=new java.util.LinkedHashMap<>();
+            var key=new Component(orientation,depth);
+            if(components.containsKey(key)||components.size()<MAX_COMPONENTS)components.merge(key,amount,Double::sum);
+            else overflowF+=amount;
+            incoming+=amount;
+        }
+        List<Route> routes(){
+            if(components==null)return List.of(new Route(this,direction,crossDepth,incoming));
+            var list=new ArrayList<Route>(components.size()+1);
+            for(var entry:components.entrySet())list.add(new Route(this,entry.getKey().orientation(),entry.getKey().crossDepth(),entry.getValue()));
+            if(overflowF>0)list.add(new Route(this,new Orientation(null,"DCRT_CONFLICT"),MAX_CROSS_DEPTH,overflowF));
+            return list;
+        }
         final java.util.Map<Flow,Double> parents=new java.util.HashMap<>();
         double incoming,localF,rawQ,finalQ,forwarded,damped,terminalBonus,discarded;
         int eligibleChildren,paidChildren;
         String decision="UNPROCESSED";
         Flow(GameImpactCredit.Target t,int depth,int e,Orientation direction,int crossDepth) {
             this.target=t;this.depth=depth;this.elasticity=e;this.direction=direction;this.crossDepth=crossDepth;
-            this.conflictingDirection=direction.evidence().equals("DCRT_CONFLICT");
             String[] p=t.localBlock().split(",",-1);
             if(p.length!=3)throw new IllegalArgumentException("bad target coordinates");
             x=Integer.parseInt(p[0]);y=Integer.parseInt(p[1]);z=Integer.parseInt(p[2]);
@@ -344,8 +364,21 @@ public final class ForcePropagation {
                               GameImpactCredit.Settings forces,DamageModel.Settings damage,
                               Orientation direction,java.util.function.Consumer<Trace> trace,CrossOwnerContext cross,
                               Map<GameImpactCredit.Target,Orientation> regionalDirections) {
+        Map<GameImpactCredit.Target,Map<Orientation,Double>> parts=null;
+        if(regionalDirections!=null){
+            parts=new HashMap<>();
+            for(var entry:seeds.entrySet())parts.put(entry.getKey(),Map.of(regionalDirections.getOrDefault(entry.getKey(),Orientation.unknown()),entry.getValue()));
+        }
+        return planComponents(ownerKey,seeds,neighbors,materials,forces,damage,direction,trace,cross,parts);
+    }
+    static Result planComponents(String ownerKey,Map<GameImpactCredit.Target,Double> seeds,
+                              NeighborReader neighbors,Function<GameImpactCredit.Target,MaterialProperties> materials,
+                              GameImpactCredit.Settings forces,DamageModel.Settings damage,
+                              Orientation direction,java.util.function.Consumer<Trace> trace,CrossOwnerContext cross,
+                              Map<GameImpactCredit.Target,Map<Orientation,Double>> regionalParts) {
         Objects.requireNonNull(ownerKey);Objects.requireNonNull(seeds);Objects.requireNonNull(neighbors);
         Objects.requireNonNull(materials);Objects.requireNonNull(forces);Objects.requireNonNull(damage);Objects.requireNonNull(direction);
+        boolean regional=regionalParts!=null;
         var seen=new HashMap<Cell,Flow>();
         double inputF=0;
         for(var entry:seeds.entrySet()) {
@@ -355,7 +388,20 @@ public final class ForcePropagation {
             inputF+=f;
             if(f==0)continue;
             var material=Objects.requireNonNull(materials.apply(t),"missing seed material");
-            var flow=new Flow(t,0,material.elasticityPercent(),regionalDirections==null?direction:regionalDirections.getOrDefault(t,Orientation.unknown()),0);flow.incoming=f;
+            var flow=new Flow(t,0,material.elasticityPercent(),direction,0);
+            if(regional){
+                var parts=regionalParts.get(t);
+                if(parts==null||parts.isEmpty())flow.addComponent(new Orientation(null,"DCRT_CONFLICT"),0,f);
+                else{
+                    var ordered=new ArrayList<>(parts.entrySet());
+                    ordered.sort(Comparator.comparing((Map.Entry<Orientation,Double> e)->e.getKey().evidence())
+                            .thenComparingDouble(e->e.getKey().verified()?e.getKey().inward().x():0)
+                            .thenComparingDouble(e->e.getKey().verified()?e.getKey().inward().y():0)
+                            .thenComparingDouble(e->e.getKey().verified()?e.getKey().inward().z():0));
+                    for(var part:ordered){double amount=part.getValue();if(!Double.isFinite(amount)||amount<0)throw new IllegalArgumentException("invalid component F");if(amount>0)flow.addComponent(part.getKey(),0,amount);}
+                    if(Math.abs(flow.incoming-f)>Math.max(1e-8,f*1e-10))throw new IllegalArgumentException("seed component F mismatch");
+                }
+            }else flow.incoming=f;
             if(seen.putIfAbsent(Cell.of(t),flow)!=null)throw new IllegalArgumentException("conflicting seed fingerprint");
         }
         if(!Double.isFinite(inputF))throw new IllegalArgumentException("invalid total seed F");
@@ -374,25 +420,32 @@ public final class ForcePropagation {
             int depth=layer.getFirst().depth;
             maxDepth=Math.max(maxDepth,depth);
             var nextMap=new HashMap<Cell,Flow>();
-            var links=new HashMap<Flow,List<Flow>>();
-            var projections=new HashMap<Flow,Map<Flow,Double>>();
-            var crossDirections=new HashMap<Flow,Map<Flow,Orientation>>();
-            var blocked=new HashMap<Flow,String>();
+            var links=new HashMap<Route,List<Flow>>();
+            var projections=new HashMap<Route,Map<Flow,Double>>();
+            var crossDirections=new HashMap<Route,Map<Flow,Orientation>>();
+            var blocked=new HashMap<Route,String>();
             // Freeze the entire level's reachable graph before calculating Q.
-            for(var node:layer) {
-                var children=new ArrayList<Flow>();
-                links.put(node,children);
+            var routesByNode=new HashMap<Flow,List<Route>>();
+            for(var node:layer){
+                var routes=node.routes();routesByNode.put(node,routes);
                 if(node.incoming<MIN_PROPAGATED_F)continue;
-                if(node.conflictingDirection){blocked.put(node,"MIXED_REGION_DIRECTION");continue;}
-                for(var step:DIRECTIONS) {
-                    int x,y,z;
+                // Veto optional deformation before any outgoing trace, not after the graph.
+                if(regional&&routes.size()>1&&trace!=null)trace.accept(new MixedDirections(node.target));
+                var cachedProbes=routes.size()>1?new Probe[DIRECTIONS.length]:null;
+                for(var route:routes){
+                var children=new ArrayList<Flow>();
+                links.put(route,children);
+                if(route.direction().evidence().equals("DCRT_CONFLICT")){blocked.put(route,"MIXED_REGION_DIRECTION");continue;}
+                for(int stepIndex=0;stepIndex<DIRECTIONS.length;stepIndex++) {
+                    var step=DIRECTIONS[stepIndex];int x,y,z;
                     try {
                         x=Math.addExact(node.x,step[0]);y=Math.addExact(node.y,step[1]);
                         z=Math.addExact(node.z,step[2]);
-                    }catch(ArithmeticException overflow){blocked.put(node,"COORDINATE_OVERFLOW");continue;}
-                    if(!forwardStep(node.direction,step))continue;
-                    Probe proof=Objects.requireNonNull(neighbors.read(node.target,x,y,z),"missing neighbor proof");
-                    if(proof.status()==ProbeStatus.UNKNOWN){blocked.put(node,"UNKNOWN_NEIGHBOR");unknown=true;continue;}
+                    }catch(ArithmeticException overflow){blocked.put(route,"COORDINATE_OVERFLOW");continue;}
+                    if(!forwardStep(route.direction(),step))continue;
+                    Probe proof=cachedProbes==null?null:cachedProbes[stepIndex];
+                    if(proof==null){proof=Objects.requireNonNull(neighbors.read(node.target,x,y,z),"missing neighbor proof");if(cachedProbes!=null)cachedProbes[stepIndex]=proof;}
+                    if(proof.status()==ProbeStatus.UNKNOWN){blocked.put(route,"UNKNOWN_NEIGHBOR");unknown=true;continue;}
                     if(proof.status()!=ProbeStatus.PRESENT)continue;
                     var t=proof.target();
                     if(!node.target.ownerKey().equals(t.ownerKey())||!t.localBlock().equals(x+","+y+","+z))
@@ -406,138 +459,116 @@ public final class ForcePropagation {
                     var child=nextMap.get(Cell.of(t));
                     if(child==null) {
                         if(seen.size()+nextMap.size()>=MAX_NODES_PER_SIDE){
-                            capped=true;blocked.put(node,"NODE_WORK_BUDGET");continue;
+                            capped=true;blocked.put(route,"NODE_WORK_BUDGET");continue;
                         }
                         var material=materials.apply(t);
-                        if(material==null){blocked.put(node,"UNKNOWN_NEIGHBOR_MATERIAL");unknown=true;continue;}
-                        child=new Flow(t,depth+1,material.elasticityPercent(),node.direction,node.crossDepth);
+                        if(material==null){blocked.put(route,"UNKNOWN_NEIGHBOR_MATERIAL");unknown=true;continue;}
+                        child=new Flow(t,depth+1,material.elasticityPercent(),route.direction(),route.crossDepth());
                         nextMap.put(Cell.of(t),child);
                     } else if(!child.target.fingerprint().equals(t.fingerprint()))
                         throw new IllegalArgumentException("conflicting branch fingerprint");
-                    else if(regionalDirections==null&&!sameOrientation(child.direction,node.direction)) {
-                        blocked.put(node,"AMBIGUOUS_INTERNAL_DIRECTION");continue;
+                    else if(!regional&&!sameOrientation(child.direction,route.direction())) {
+                        blocked.put(route,"AMBIGUOUS_INTERNAL_DIRECTION");continue;
                     }
-                    child.crossDepth=Math.max(child.crossDepth,node.crossDepth);
+                    child.crossDepth=Math.max(child.crossDepth,route.crossDepth());
                     children.add(child);
                 }
-                if(cross!=null&&node.direction.verified()) {
+                if(cross!=null&&route.direction().verified()) {
                     // A failed optional transport read cannot erase the independently
                     // verified local response. IDS 30.3 still withholds the whole pending half.
                     List<CrossEdge> contactEdges;
                     Map<String,GameImpactCredit.Owner> contactOwners;
                     try {
-                        if(cross.unresolved(node.target,node.direction))blocked.put(node,"UNRESOLVED_CONTACT");
-                        contactEdges=List.copyOf(cross.edges(node.target,node.direction));
+                        if(cross.unresolved(node.target,route.direction()))blocked.put(route,"UNRESOLVED_CONTACT");
+                        contactEdges=List.copyOf(cross.edges(node.target,route.direction()));
                         contactOwners=contactEdges.isEmpty()?Map.of():Map.copyOf(cross.owners());
                     }catch(RuntimeException optionalFailure){
-                        blocked.put(node,"CROSS_LOOKUP_FAILED");continue;
+                        blocked.put(route,"CROSS_LOOKUP_FAILED");continue;
                     }
                     for(var edge:contactEdges) {
                         var t=edge.target();var key=Cell.of(t);
                         var recipient=contactOwners.get(t.ownerKey());
                         if(t.ownerKey().equals(node.target.ownerKey())||recipient==null||!recipient.stableKey().equals(t.ownerKey())||recipient.generation()<=0){
-                            blocked.put(node,"INVALID_CONTACT_OWNER");continue;
+                            blocked.put(route,"INVALID_CONTACT_OWNER");continue;
                         }
                         var prior=seen.get(key);
-                        if(prior!=null){if(!prior.target.equals(t))blocked.put(node,"STALE_CONTACT_FINGERPRINT");continue;}
-                        if(node.crossDepth>=MAX_CROSS_DEPTH||crossEdges>=MAX_CROSS_EDGES||
+                        if(prior!=null){if(!prior.target.equals(t))blocked.put(route,"STALE_CONTACT_FINGERPRINT");continue;}
+                        if(route.crossDepth()>=MAX_CROSS_DEPTH||crossEdges>=MAX_CROSS_EDGES||
                                 (!owners.contains(t.ownerKey())&&owners.size()>=MAX_CROSS_OWNERS)||
                                 seen.size()+nextMap.size()>=MAX_NODES_PER_SIDE) {
-                            blocked.put(node,"CROSS_OWNER_CAP");continue;
+                            blocked.put(route,"CROSS_OWNER_CAP");continue;
                         }
                         var child=nextMap.get(key);
                         if(child==null){
                             try {
                                 var m=materials.apply(t);
-                                if(m==null){blocked.put(node,"UNKNOWN_CONTACT_MATERIAL");continue;}
-                                child=new Flow(t,depth+1,m.elasticityPercent(),edge.receiving(),node.crossDepth+1);
-                            }catch(RuntimeException unavailable){blocked.put(node,"INVALID_CONTACT_ENDPOINT");continue;}
+                                if(m==null){blocked.put(route,"UNKNOWN_CONTACT_MATERIAL");continue;}
+                                child=new Flow(t,depth+1,m.elasticityPercent(),edge.receiving(),route.crossDepth()+1);
+                            }catch(RuntimeException unavailable){blocked.put(route,"INVALID_CONTACT_ENDPOINT");continue;}
                             nextMap.put(key,child);
-                        } else if(!child.target.equals(t)||(regionalDirections==null&&!sameOrientation(child.direction,edge.receiving()))) {
-                            blocked.put(node,"AMBIGUOUS_CONTACT_DIRECTION");continue;
+                        } else if(!child.target.equals(t)||(!regional&&!sameOrientation(child.direction,edge.receiving()))) {
+                            blocked.put(route,"AMBIGUOUS_CONTACT_DIRECTION");continue;
                         }
-                        child.crossDepth=Math.max(child.crossDepth,node.crossDepth+1);
+                        child.crossDepth=Math.max(child.crossDepth,route.crossDepth()+1);
                         if(!children.contains(child)){
-                            children.add(child);projections.computeIfAbsent(node,k->new HashMap<>()).put(child,edge.projection());
-                            if(regionalDirections!=null)crossDirections.computeIfAbsent(node,k->new HashMap<>()).put(child,edge.receiving());
+                            children.add(child);projections.computeIfAbsent(route,k->new HashMap<>()).put(child,edge.projection());
+                            if(regional)crossDirections.computeIfAbsent(route,k->new HashMap<>()).put(child,edge.receiving());
                             crossEdges++;owners.add(t.ownerKey());
                         }
                     }
                 }
                 children.sort(order);
+                }
             }
             for(var node:layer) {
                 if(node.incoming<MIN_PROPAGATED_F){
-                    discardF+=node.incoming;
-                    node.discarded=node.incoming;
-                    node.decision="F_BELOW_ONE";
-                    if(RogTrace.sample(Stage.R06,"NODE_F_BELOW_ONE"))RogTrace.detail(Stage.R06,"NODE_F_BELOW_ONE","target={} layer={} incomingF={} threshold={}",node.target,depth,node.incoming,MIN_PROPAGATED_F);
-                    belowFloor=true;
+                    discardF+=node.incoming;node.discarded=node.incoming;node.decision="F_BELOW_ONE";belowFloor=true;
                     if(trace!=null)trace.accept(new Cutoff(node.target,null,depth,node.incoming,"NODE_F_BELOW_ONE"));
                     continue;
                 }
-                List<Flow> children=links.get(node);
-                node.eligibleChildren=children.size();
-                boolean unsafe=blocked.containsKey(node);
-                boolean terminal=children.isEmpty()&&!unsafe;
-                node.localF=terminal?node.incoming:node.incoming/2;
-                node.terminalBonus=terminal?node.incoming/2:0;
-                assigned+=node.localF;
-                if(terminal){terminalF+=node.terminalBonus;terminalNodes++;}
-                node.rawQ=forces.candidate(node.localF);
-                node.finalQ=node.rawQ;
-                all.add(node);
-                if(unsafe){
-                    double withheld=node.incoming-node.localF;
-                    unresolved+=withheld;
-                    blockedNodes++;
-                    node.decision="SAFETY_"+blocked.get(node);
-                    if(withheldByReason!=null)withheldByReason.merge(node.decision,withheld,Double::sum);
-                    if(RogTrace.sample(Stage.R06,node.decision))RogTrace.detail(Stage.R06,node.decision,"target={} layer={} receivedF={} retainedF={} withheldF={}",node.target,depth,node.incoming,node.localF,withheld);
-                    if(trace!=null)trace.accept(new Cutoff(node.target,null,depth,withheld,node.decision));
-                    continue;
-                }
-                if(terminal){node.decision="VERIFIED_TERMINAL";continue;}
-                // Elasticity subtracts from the outgoing HALF, never from localF.
-                double pending=node.incoming-node.localF;
-                double forward=pending*DamageModel.elasticityTransmissionPercent(node.elasticity,damage);
-                node.damped=pending-forward;
-                dampedF+=node.damped;
-                double[] weights=directionWeights(node.direction,children,node,projections.getOrDefault(node,Map.of()));
-                double sent=0;
-                for(int i=0;i<children.size();i++) {
-                    var child=children.get(i);
-                    double part=i==children.size()-1?forward-sent:forward*weights[i];
-                    sent+=part;
-                    if(!child.target.ownerKey().equals(node.target.ownerKey())) {
-                        // New boundary: receiver gets the opposing contact block's E attenuation.
-                        double transmitted=part*DamageModel.contactElasticityTransmissionPercent(node.elasticity,damage);
-                        contactDampedF+=part-transmitted;part=transmitted;
-                    }
-                    // Never create an F<1 edge. Do not silently reassign it
-                    // to the remaining children or invent a physical terminal.
-                    if(part<MIN_PROPAGATED_F){
-                        discardF+=part;node.discarded+=part;belowFloor=true;
-                        if(RogTrace.sample(Stage.R06,"EDGE_F_BELOW_ONE"))RogTrace.detail(Stage.R06,"EDGE_F_BELOW_ONE","from={} to={} layer={} F={} threshold={}",node.target,child.target,depth,part,MIN_PROPAGATED_F);
-                        if(trace!=null)trace.accept(new Cutoff(node.target,child.target,
-                                depth,part,"EDGE_F_BELOW_ONE"));
+                boolean blockedNode=false;boolean anyTerminal=false;boolean anyNonterminal=false;
+                String onlyBlock=null;
+                for(var route:routesByNode.get(node)){
+                    var children=links.get(route);
+                    boolean unsafe=blocked.containsKey(route);
+                    boolean terminal=children.isEmpty()&&!unsafe;
+                    double local=terminal?route.amount():route.amount()/2;
+                    node.localF+=local;assigned+=local;
+                    node.eligibleChildren+=children.size();
+                    if(terminal){node.terminalBonus+=route.amount()/2;terminalF+=route.amount()/2;anyTerminal=true;continue;}
+                    anyNonterminal=true;
+                    if(unsafe){
+                        double withheld=route.amount()-local;unresolved+=withheld;blockedNode=true;
+                        onlyBlock="SAFETY_"+blocked.get(route);
+                        if(withheldByReason!=null)withheldByReason.merge(onlyBlock,withheld,Double::sum);
+                        if(trace!=null)trace.accept(new Cutoff(node.target,null,depth,withheld,onlyBlock));
                         continue;
                     }
-                    if(regionalDirections!=null){
-                        Orientation arrived=crossDirections.getOrDefault(node,Map.of()).getOrDefault(child,node.direction);
-                        if(child.incoming==0){child.direction=arrived;child.conflictingDirection=arrived.evidence().equals("DCRT_CONFLICT");}
-                        else if(child.conflictingDirection||!sameOrientation(child.direction,arrived)){
-                            child.direction=new Orientation(null,"DCRT_CONFLICT");child.conflictingDirection=true;
-                        }
+                    double pending=route.amount()-local;
+                    double forward=pending*DamageModel.elasticityTransmissionPercent(node.elasticity,damage);
+                    node.damped+=pending-forward;dampedF+=pending-forward;
+                    double[] weights=directionWeights(route.direction(),children,node,projections.getOrDefault(route,Map.of()));
+                    double sent=0;
+                    for(int i=0;i<children.size();i++){
+                        var child=children.get(i);
+                        double part=i==children.size()-1?Math.max(0,forward-sent):Math.min(Math.max(0,forward-sent),forward*weights[i]);sent+=part;
+                        boolean foreign=!child.target.ownerKey().equals(node.target.ownerKey());
+                        if(foreign){double transmitted=part*DamageModel.contactElasticityTransmissionPercent(node.elasticity,damage);contactDampedF+=part-transmitted;part=transmitted;}
+                        if(part<MIN_PROPAGATED_F){discardF+=part;node.discarded+=part;belowFloor=true;
+                            if(trace!=null)trace.accept(new Cutoff(node.target,child.target,depth,part,"EDGE_F_BELOW_ONE"));continue;}
+                        if(regional){
+                            Orientation arrived=crossDirections.getOrDefault(route,Map.of()).getOrDefault(child,route.direction());
+                            child.addComponent(arrived,route.crossDepth()+(foreign?1:0),part);
+                        }else child.incoming+=part;
+                        child.parents.merge(node,part,Double::sum);node.forwarded+=part;node.paidChildren++;paidEdges++;
+                        if(RogTrace.sample(Stage.R06,"EDGE_PAID"))RogTrace.detail(Stage.R06,"EDGE_PAID","from={} to={} layer={} incomingF={} localF={} outgoingF={} weight={} sentF={}",node.target,child.target,depth,route.amount(),local,forward,weights[i],part);
+                        if(trace!=null)trace.accept(new Edge(node.target,child.target,depth,route.amount(),local,forward,weights[i],part));
                     }
-                    child.incoming+=part;
-                    child.parents.merge(node,part,Double::sum);
-                    node.forwarded+=part;node.paidChildren++;paidEdges++;
-                    if(RogTrace.sample(Stage.R06,"EDGE_PAID"))RogTrace.detail(Stage.R06,"EDGE_PAID","from={} to={} layer={} incomingF={} localF={} outgoingF={} weight={} sentF={}",node.target,child.target,depth,node.incoming,node.localF,forward,weights[i],part);
-                    if(trace!=null)trace.accept(new Edge(node.target,child.target,depth,
-                            node.incoming,node.localF,forward,weights[i],part));
                 }
-                node.decision=node.paidChildren>0?"FORWARDED":"F_BELOW_ONE";
+                if(anyTerminal)terminalNodes++;
+                if(blockedNode)blockedNodes++;
+                node.rawQ=forces.candidate(node.localF);node.finalQ=node.rawQ;all.add(node);
+                node.decision=node.paidChildren>0?"FORWARDED":blockedNode?onlyBlock:!anyNonterminal?"VERIFIED_TERMINAL":"F_BELOW_ONE";
             }
             // No unpaid candidate gets an entry or a phantom child Q discount.
             var next=new ArrayList<Flow>();

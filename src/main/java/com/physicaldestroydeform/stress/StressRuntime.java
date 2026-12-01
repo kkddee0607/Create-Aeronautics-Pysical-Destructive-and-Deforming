@@ -101,6 +101,7 @@ public final class StressRuntime {
         final Reservation reservation;
         final List<WorldCommitCore.Intent> orderedOrigins;
         final boolean plotOrigins;
+        final Map<Cell,WorldCommitCore.Intent> responseOrigins=new HashMap<>();
         final boolean clockRolledBack,restoredFromDisk;
         long observedTurns,budgetEnds,pressureDeferrals,sessionCapDeferrals,waitDeferrals,idleTurns;
         long parkedSince=-1,parkedTicks;
@@ -128,6 +129,7 @@ public final class StressRuntime {
             this.restoredFromDisk=restoredFromDisk;
             id=entry.reservation().creditId();reservation=entry.reservation();lastProgressTick=reservation.createdGameTick();
             orderedOrigins=com.physicaldestroydeform.deform.MoveRuntime.reverseOrder(reservation.origins());
+            if(reservation.policy().rootResponse())for(var origin:orderedOrigins)responseOrigins.put(StressCommitHandoff.cellFor(origin.key()),origin);
             plotOrigins=!orderedOrigins.isEmpty()&&PlotKeyCodec.isPlotStorage(orderedOrigins.getFirst().key());
             clockRolledBack=entry.clockRolledBack();
             if(entry.phase()!=Phase.CLOSED&&!clockRolledBack)snapshot.putAll(entry.snapshot());
@@ -203,11 +205,11 @@ public final class StressRuntime {
                 journal.size(),policy.maxDepth(),policy.maxNodes(),workCap,policy.minQ(),policy.ttlTicks(),journal.activeCount(),journal.archivedCount(),journal.activeBytes()); }
     }
     private static Policy configuredPolicy(){
-        Policy d=Policy.defaults();
+        Policy d=Policy.defaults().withRootResponse(Boolean.parseBoolean(System.getProperty("pdd.stressRootResponse","true")));
         try{return new Policy(Integer.getInteger("pdd.stressDepth",d.maxDepth()),
                 Integer.getInteger("pdd.stressMaxNodes",d.maxNodes()),
                 Math.min(MAX_WORK,Integer.getInteger("pdd.stressMaxNodesPerTick",d.maxNodesPerTick())),
-                Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks());}
+                Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks(),d.rootResponse());}
         catch(RuntimeException invalid){return d;}
     }
     private void add(Entry entry,boolean restored){
@@ -258,7 +260,7 @@ public final class StressRuntime {
         if(RogTrace.eventSlot(Stage.R11,"STRESS_ROOT_SUMMARY"))RogTrace.detail(Stage.R11,"STRESS_ROOT_SUMMARY","job={} roots={} reservedQ={} source=ORIGINAL_DAMAGE_PLANS seedProvenance=UNAVAILABLE",id,seeds.size(),reservation.reservedQ());
         if(RogTrace.stageEnabled(Stage.R11))for(int i=0;i<ordered.size();i++){
             if(!RogTrace.evidenceSlot(Stage.R11,"STRESS_SOURCE_LINK"))continue;
-            var origin=ordered.get(i);RogTrace.detail(Stage.R11,"STRESS_SOURCE_LINK","job={} sourceApplyId={} cell={} materialRevision={} sealedQ={} reservedQ={} policy=S0",id,origin.applyId(),origin.key(),origin.materialRevision(),origin.sealedQ(),seeds.get(i).q());
+            var origin=ordered.get(i);RogTrace.detail(Stage.R11,"STRESS_SOURCE_LINK","job={} sourceApplyId={} cell={} materialRevision={} sealedQ={} reservedQ={} policy={}",id,origin.applyId(),origin.key(),origin.materialRevision(),origin.sealedQ(),seeds.get(i).q(),policy.rootResponse()?"S1":"S0");
         }
         if(RogTrace.sample(Stage.R11,"RESERVED"))RogTrace.detail(Stage.R11,"RESERVED","job={} roots={} Q={} created={} deadline={} materialGeneration={}",id,ordered.size(),reservation.reservedQ(),reservation.createdGameTick(),deadline(reservation),materials.generation());
         for(var origin:ordered)originJobs.put(origin.applyId(),id);
@@ -642,7 +644,7 @@ public final class StressRuntime {
                 finally{workTime(WorkPhase.SEAL,sealStarted);}
                 var sealed=journal.get(job.id);job.finished=job.session.finished();
                 if(job.repairing){job.repairing=false;{ if(RogTrace.eventSlot(Stage.R11,"STRESS_REPLAY_SEALED"))RogTrace.detail(Stage.R11,"STRESS_REPLAY_SEALED","job={} publishedPrefix={} totalPlans={} pendingQ={} unusedQ={} originalDeadline={} QReissue=false",job.id,entry.plans().size(),sealed.plans().size(),sealed.ledger().pendingQ(),sealed.ledger().unusedQ(),deadline(r)); }}
-                if(sealed!=beforeSeal&&RogTrace.eventSlot(Stage.R11,"RESPONSE_SUMMARY"))RogTrace.detail(Stage.R11,"RESPONSE_SUMMARY","job={} policy=S0_ROOT_NODE_ONCE reservedQ={} directQ={} absorbedQ={} deformUnusedQ={} unusedQ={} pendingQ={} rootAndLoopBreakdown={} planCount={} actualCommit=NOT_IMPLIED",job.id,sealed.ledger().reservedQ(),sealed.ledger().directQ(),sealed.ledger().absorbedQ(),sealed.ledger().plasticUnusedQ(),sealed.ledger().unusedQ(),sealed.ledger().pendingQ(),job.session.unusedBreakdown(),sealed.plans().size());
+                if(sealed!=beforeSeal&&RogTrace.eventSlot(Stage.R11,"RESPONSE_SUMMARY"))RogTrace.detail(Stage.R11,"RESPONSE_SUMMARY","job={} policy={} reservedQ={} directQ={} absorbedQ={} deformUnusedQ={} unusedQ={} pendingQ={} rootAndLoopBreakdown={} planCount={} actualCommit=NOT_IMPLIED",job.id,r.policy().rootResponse()?"S1_ROOT_RESPONSE_ONCE":"S0_ROOT_NODE_ONCE",sealed.ledger().reservedQ(),sealed.ledger().directQ(),sealed.ledger().absorbedQ(),sealed.ledger().plasticUnusedQ(),sealed.ledger().unusedQ(),sealed.ledger().pendingQ(),job.session.unusedBreakdown(),sealed.plans().size());
                 if(sealed!=beforeSeal&&RogTrace.eventSlot(Stage.R11,"STRESS_UNUSED_BREAKDOWN"))RogTrace.detail(Stage.R11,"STRESS_UNUSED_BREAKDOWN","job={} scope=SESSION_SEALED unusedQ={} breakdown={} pendingQ={} depthDeferred={} nodeDeferred={} directionalFallbacks={} nodes={} restored={} actualCommit=NOT_IMPLIED",job.id,sealed.ledger().unusedQ(),job.session.unusedBreakdown(),sealed.ledger().pendingQ(),job.session.depthDeferred(),job.session.nodeDeferred(),job.session.directionFallbacks(),job.session.plannedNodes(),job.restoredFromDisk);
                 if(sealed==beforeSeal)sealWritesAvoided++;
                 else{
@@ -661,6 +663,13 @@ public final class StressRuntime {
         int handoffs=0;
         while(job.deliveryIndex<entry.plans().size()&&handoffs++<QUANTUM&&used<workCap){
             charge();var plan=entry.plans().get(job.deliveryIndex);
+            var directOrigin=job.responseOrigins.get(plan.node().cell());
+            if(directOrigin!=null&&tick<=deadline(r)){
+                boolean settled=PlotKeyCodec.isPlotStorage(directOrigin.key())
+                        ?plot!=null&&plot.stressOriginSettled(directOrigin,r.settings(),deadline(r))
+                        :world!=null&&world.stressOriginSettled(directOrigin,r.settings(),deadline(r));
+                if(!settled)break; // do not overtake PREPARED or DEFERRED direct work
+            }
             var intent=derivedIntent(job,plan);var key=intent.key();
             long handoffStarted=workNow();
             boolean accepted;

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-nativeFix2'
+version = '0.6.1-rootFix'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-nativeFix2'
+            'PDD-Revision': '0.6.1-rootFix'
         ])
     }
 }
@@ -89,7 +89,7 @@ jar {
         systemProperty 'pdd.logs', channels
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
-            ['collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+            ['collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
@@ -121,3 +121,11 @@ tasks.register('nativeFix2Check') {
     description = 'NativeFix2 full regression and focused diagnostics ON/OFF checks'
     dependsOn tasks.named('nativeFixCheck')
 }
+
+// The build gate includes the existing full suite and both diagnostic modes.
+tasks.register('rootFixCheck') {
+    group = 'verification'
+    description = 'rootFix full regression and diagnostic ON/OFF verification'
+    dependsOn tasks.named('nativeFix2Check')
+}
+tasks.named('check') { dependsOn tasks.named('rootFixCheck') }

@@ -14,7 +14,12 @@ public final class StressPropagation {
     // Both sides of a propagated Grant may project into the same Plot service.
     // This is a source-root bound, NOT an increase to derived node or tick budgets.
     public static final int MAX_ROOTS=2*com.physicaldestroydeform.collision.ForcePropagation.MAX_NODES_PER_SIDE;
-    public record Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks) {
+    public record Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse) {
+        // Old callers and old durable reservations retain S0.
+        public Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks){
+            this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,false);
+        }
+        public Policy withRootResponse(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,enabled);}
         public Policy {
             if(maxDepth<1||maxDepth>16||maxNodes<1||maxNodes>4096
                     ||maxNodesPerTick<1||maxNodesPerTick>4096||!Double.isFinite(minQ)
@@ -105,6 +110,7 @@ public final class StressPropagation {
         private final long started;
         private final List<Seed> seeds;
         private final Set<Cell> visited=new HashSet<>();
+        private final Map<Cell,Node> emitters=new HashMap<>();
         // Only derived nodes need depth metadata (at most policy.maxNodes).
         private final boolean detailEnabled=LogSelection.enabled(LogSelection.Channel.STRESS);
         private final Map<Cell,Integer> derivedDepth=detailEnabled?new HashMap<>():null;
@@ -141,7 +147,8 @@ public final class StressPropagation {
             var sorted=new ArrayList<>(input);sorted.sort(Comparator.comparing(s->s.node.cell));
             double total=0;
             for(Seed s:sorted){
-                if(!visited.add(s.node.cell))throw new IllegalArgumentException("duplicate stress seed");
+                if(policy.rootResponse()?emitters.putIfAbsent(s.node.cell,s.node)!=null:!visited.add(s.node.cell))
+                    throw new IllegalArgumentException("duplicate stress seed");
                 total+=s.q;
             }
             validQ(total);reserved=total;seeds=List.copyOf(sorted);
@@ -167,7 +174,7 @@ public final class StressPropagation {
             if(lastTick!=tick){lastTick=tick;usedThisTick=0;triedRoots.clear();}
             int available=Math.min(allowance,policy.maxNodesPerTick-usedThisTick),used=0;
             boolean expired=tick-started>=policy.ttlTicks;
-            // Roots are visited at construction: stress can never return to an original direct target.
+            // S0 roots are visited at construction; S1 permits only first-wave receiver response.
             while(!pendingRoots.isEmpty()&&used<available){
                 int index=pendingRoots.getFirst();
                 if(triedRoots.get(index)){waiting=true;break;}
@@ -196,7 +203,7 @@ public final class StressPropagation {
                     while((ready=readyRoots.remove(seedIndex))!=null){
                         Seed canonical=seeds.get(seedIndex++);
                         if(ready.reason!=null)close(ready.reason,canonical.q);
-                        else distribute(canonical.q,canonical.direction,ready.edges,frontier);
+                        else distribute(canonical.q,canonical.direction,ready.edges,frontier,true);
                     }
                 }
             }
@@ -226,7 +233,7 @@ public final class StressPropagation {
                 plans.add(new PlannedNode(a.expected,depth,a.q,p));
                 absorbed+=p.absorbedQ();direct+=p.directQ();plastic+=p.plasticQ();
                 if(p.status()==DamageModel.Status.UNBREAKABLE_UNUSED)close(Unused.DENIED,a.q);
-                else distribute(p.stressQ(),a.direction,edges,next);
+                else distribute(p.stressQ(),a.direction,edges,next,false);
                 // A node already queued at this depth wins over a later-depth arrival.
                 // next is filtered at the barrier, including contributions queued before it was visited.
                 if(frontier.isEmpty())barrier();
@@ -267,7 +274,7 @@ public final class StressPropagation {
             }
             return out;
         }
-        private void distribute(double q,Direction direction,List<Edge> edges,NavigableMap<Cell,Arrival> output){
+        private void distribute(double q,Direction direction,List<Edge> edges,NavigableMap<Cell,Arrival> output,boolean rootEmission){
             if(q==0)return;
             // A small parent/seed contribution may join other parents at the next
             // level. Apply minQ only when that complete level is processed.
@@ -279,7 +286,13 @@ public final class StressPropagation {
                 double amount=remainingWeight==edge.weight?remaining:Math.min(remaining,q*(edge.weight/weights));
                 remaining-=amount;remainingWeight-=edge.weight;
                 if(edge.state==State.DENIED){close(Unused.DENIED,amount);continue;}
-                if(visited.contains(edge.node.cell)){
+                Node emitter=emitters.get(edge.node.cell);
+                // Only the first wave may enter an original F target, and only
+                // its original identity. Later waves cannot re-enter emitters.
+                if(emitter!=null&&policy.rootResponse()&&rootEmission&&!emitter.equals(edge.node)){
+                    close(Unused.STALE_NODE,amount);continue;
+                }
+                if(visited.contains(edge.node.cell)||emitter!=null&&(!policy.rootResponse()||!rootEmission)){
                     int visitedAt=detailEnabled?derivedDepth.getOrDefault(edge.node.cell,0):0;
                     closeLoop(visitedAt==0?UnusedDetail.ROOT_REENTRY:visitedAt==depth?UnusedDetail.SAME_LEVEL_BACKEDGE:UnusedDetail.EARLIER_DEPTH_REENTRY,amount);
                     continue;

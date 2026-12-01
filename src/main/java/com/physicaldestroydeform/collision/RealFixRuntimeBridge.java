@@ -967,7 +967,7 @@ public final class RealFixRuntimeBridge {
                             target->OwnerResolver.matchesSnapshot(propagationReader,target)?targetMaterials.material(target):null,credit.settings(),damageSettings,
                             nativeNormal.owners(),targetDirections.hasProvenSeed()||fTrace!=null
                                     ?event->{targetDirections.trace(event);if(fTrace!=null)fTrace.accept(event);}:null,
-                            contactGraph.planContext(),selection.seedDirections()):null;
+                            contactGraph.planContext(),selection.seedContacts()):null;
                     long propagationNanos=propagationStart==0?0:System.nanoTime()-propagationStart;
                     if(grant!=null){if(RogTrace.sample(Stage.R06,grant.status().name()))RogTrace.detail(Stage.R06,grant.status().name(),"credit={} issuedQ={} inputF={} dampedF={} unresolvedF={} unusedQ={} targetsA={} targetsB={} failure={} elapsedNs={}",grant.id(),grant.issuedQ(),grant.inputF(),grant.dampedF(),grant.unresolvedF(),grant.unused(),grant.a().size(),grant.b().size(),regionLedger.lastPropagationFailure(),propagationNanos);}
                     boolean granted=grant!=null && grant.credited();
@@ -1379,14 +1379,20 @@ public final class RealFixRuntimeBridge {
         // All unobserved regional candidates share one deterministic rotating
         // cell budget, regardless of whether their Pair had other contacts.
         int gapAttempted=0,gapDeferred=0,gapProved=0;
+        int[] gapGeometryBudget={DcrtSpatialFootprint.WORK_LIMIT};
+        var gapCaches=new HashMap<String,DcrtLocalGap.CaptureCache>();
         for(var request:localGapOrder(gapRequests,now)){
             var t=tracked.get(request.pair());var track=request.track();
             if(t==null||!t.regionHistory.tracks().contains(track)||track.lastSeen==now||track.lastGap==now||track.ambiguousTick==now||track.pendingTick>=0)continue;
             if(incompleteDimensions.contains(request.pair().dimension())){t.regionHistory.noteObservationIncomplete(track,now);continue;}
-            if(remainingLocalGapChecks[0]<=0){t.regionHistory.noteObservationIncomplete(track,now);gapDeferred++;continue;}
+            if(remainingLocalGapChecks[0]<=0||gapGeometryBudget[0]<=0){t.regionHistory.noteObservationIncomplete(track,now);gapDeferred++;continue;}
             lastLocalGap=request;gapAttempted++;
             RogTrace.context(request.pair().dimension(),-1,null,request.pair());
-            if(localRegionGap(server,request.pair(),track,worldBounds,remainingLocalGapChecks)){
+            int beforeCells=remainingLocalGapChecks[0];int beforeGeometry=gapGeometryBudget[0];
+            boolean separated=localRegionGap(server,request.pair(),track,worldBounds,remainingLocalGapChecks,
+                    gapCaches.computeIfAbsent(request.pair().dimension(),k->new DcrtLocalGap.CaptureCache(gapGeometryBudget)));
+            if(RogTrace.periodic(Stage.R05,"REGION_GAP_COST"))RogTrace.detail(Stage.R05,"REGION_GAP_COST","pair={} region={} priorSamples={} proved={} cellReads={} geometryWork={}",request.pair(),track.id,track.gaps,separated,beforeCells-remainingLocalGapChecks[0],beforeGeometry-gapGeometryBudget[0]);
+            if(separated){
                 t.regionHistory.separated(track,now);gapProved++;
             }else t.regionHistory.noteObservationIncomplete(track,now);
         }
@@ -2037,17 +2043,17 @@ public final class RealFixRuntimeBridge {
         worldClearance.contact(pair);credit.observeUnknown(pair,now);
     }
     private boolean localRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.Track track,
-                                          Map<String,Map<String,LivePlot>> bounds,int[] budget){
+                                          Map<String,Map<String,LivePlot>> bounds,int[] budget,DcrtLocalGap.CaptureCache shared){
         if(currentGeneration(pair.dimension(),pair.a().stableKey())!=pair.a().generation()
                 ||currentGeneration(pair.dimension(),pair.b().stableKey())!=pair.b().generation())return false;
         return regionalGap(()->planarRegionGap(server,pair,track.footprint,bounds,budget),
-                ()->bilateralRegionGap(server,pair,track,bounds,budget));
+                ()->bilateralRegionGap(server,pair,track,bounds,budget,shared));
     }
     static boolean regionalGap(java.util.function.BooleanSupplier planar,java.util.function.BooleanSupplier bilateral){
         return planar.getAsBoolean()||bilateral.getAsBoolean();
     }
     private boolean bilateralRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.Track track,
-                                       Map<String,Map<String,LivePlot>> bounds,int[] budget){
+                                       Map<String,Map<String,LivePlot>> bounds,int[] budget,DcrtLocalGap.CaptureCache shared){
             if(track.surface==null||track.probe==null||track.probe.uniform()==null||budget[0]<=0)return false;
             var live=bounds.getOrDefault(pair.dimension(),Map.of());
             var pa=pair.a().stableKey().startsWith("WORLD:")?DcrtLocalGap.WORLD:live.containsKey(pair.a().stableKey())?live.get(pair.a().stableKey()).pose():null;
@@ -2059,7 +2065,7 @@ public final class RealFixRuntimeBridge {
                 var c=cache.inspectCell(owner,pos).result();
                 if(!c.verified())return OwnerResolver.knownNoShape(c)?new DcrtLocalGap.Cell(null,List.of()):null;
                 var k=c.key();return new DcrtLocalGap.Cell(new Target(owner,k.x()+","+k.y()+","+k.z(),k.fingerprint()),cache.boxes(owner,pos));
-            },budget);
+            },budget,shared);
             if(RogTrace.stageEnabled(Stage.R05)){
                 String reason="DCRT_LOCAL_GAP_"+result.name();
                 boolean selected=result==DcrtLocalGap.Result.PROVED?RogTrace.evidenceSlot(Stage.R05,reason):RogTrace.periodic(Stage.R05,reason);

@@ -337,7 +337,7 @@ public final class SableContactRegions {
                 for(var witness:visitedRecords){
                     int index=ordinal++;
                     if(witness==null){surfaceRejected++;continue;}
-                    var frame=BilateralContactSurface.fromRecord(pair,witness,witness.serverTick(),directions.diagnosticPreFrames());
+                    var frame=BilateralContactSurface.fromRecord(pair,witness,witness.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
                     if(frame==null){
                         surfaceRejected++;
                         if(!calibrationLogged&&RogTrace.rawSelected()){
@@ -355,7 +355,7 @@ public final class SableContactRegions {
                     if(collected.verified()&&!coverage.isEmpty())for(var entry:coverage.entrySet()){
                         var c=entry.getKey();if(visitedRecords.contains(c))continue;
                         var key=DcrtContactBatch.CoverageKey.of(c);if(key==null)continue;
-                        var frame=BilateralContactSurface.fromRecord(pair,c,c.serverTick(),directions.diagnosticPreFrames());
+                        var frame=BilateralContactSurface.fromRecord(pair,c,c.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
                         if(frame==null)continue;
                         var linked=authorizationFrames.entrySet().stream().filter(e->Objects.equals(coverage.get(e.getKey()),entry.getValue())
                                 &&key.equals(DcrtContactBatch.CoverageKey.of(e.getKey()))).map(Map.Entry::getValue).toList();
@@ -463,16 +463,17 @@ public final class SableContactRegions {
         int[] remaining={budget-exact.checksA(),budget-exact.checksB()};
         boolean[] limited={false,false};
         var witness=new ArrayList<ContactFacePatch.Witness>();
+        var reader=shapeReader(batch,owners,remaining,limited);
         var unique=coverage.isEmpty()?new LinkedHashSet<>(records):new LinkedHashSet<>(coverage.keySet());var pollCounts=new HashMap<Long,Integer>();
         for(var c:unique)if(c!=null&&c.pollId()>0)pollCounts.merge(c.pollId(),1,Integer::sum);
         for(var c:unique){
             if(c==null||pollCounts.getOrDefault(c.pollId(),0)<3)continue;
-            var frame=BilateralContactSurface.patchFrame(pair,c,c.serverTick());
+            var frame=BilateralContactSurface.patchFrame(pair,c,c.serverTick(),reader);
             if(frame!=null)witness.add(new ContactFacePatch.Witness(c,frame,coverage.getOrDefault(c,0L)));
         }
         // Same event's shape cache and bounded work. Exact completed components
         // are immutable; model expansion never edits their opposing evidence.
-        var model=ContactFacePatch.reconstruct(witness,shapeReader(batch,owners,remaining,limited),budget,new HashSet<>(records));
+        var model=ContactFacePatch.reconstruct(witness,reader,budget,new HashSet<>(records));
         var candidate=mergePatch(exact,model);
         int ca=budget-remaining[0],cb=budget-remaining[1];
         var r=candidate;

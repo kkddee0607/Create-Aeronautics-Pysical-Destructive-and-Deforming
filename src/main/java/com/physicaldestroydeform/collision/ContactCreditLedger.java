@@ -26,7 +26,7 @@ import java.util.function.Function;
 public final class ContactCreditLedger {
     public static final String LEGACY_ALGORITHM_REVISION = "PDD-IDS-1.0.7/0.4.1-spreadFix-MULTIFACE-70-30";
     public static final String PREVIOUS_ALGORITHM_REVISION = "PDD-IDS-1.0.9/0.6.1-CONTACT-ELASTIC-CHAIN";
-    public static final String ALGORITHM_REVISION = "PDD-IDS-1.0.10/0.6.1-duoDCRTFix-DCRT-PATCH-ALPHA04";
+    public static final String ALGORITHM_REVISION = "PDD-IDS-1.0.10/0.6.1-rootFix-DIRECTIONAL-COMPONENTS-ALPHA04";
     // Bounded but large enough for a 100x100 fully verified planar contact patch.
     public static final int MAX_TARGETS_PER_SIDE = 16_384;
     public static final int MAX_REGIONS = 2 * MAX_TARGETS_PER_SIDE;
@@ -57,6 +57,11 @@ public final class ContactCreditLedger {
             var ordered=new java.util.TreeSet<>(CONTACT_ORDER);ordered.addAll(opposingCandidates);
             opposingCandidates=List.copyOf(ordered);
         }
+    }
+    // The unique opposing-evidence group determines contact elasticity. Preserve
+    // its own regional directions instead of assigning another group's F to it.
+    record SeedContact(GameImpactCredit.Target target,List<GameImpactCredit.Target> opponents){
+        SeedContact {Objects.requireNonNull(target);opponents=List.copyOf(opponents);}
     }
     public record Share(GameImpactCredit.Target target, double q) {
         public Share {
@@ -307,7 +312,7 @@ public final class ContactCreditLedger {
                                   GameImpactCredit.Settings forces,DamageModel.Settings damage,
                                   Map<String,ForcePropagation.Orientation> directions,
                                   java.util.function.Consumer<ForcePropagation.Trace> trace,
-                                  ForcePropagation.CrossOwnerContext crossOwner,Map<GameImpactCredit.Target,ForcePropagation.Orientation> regionalDirections){
+                                  ForcePropagation.CrossOwnerContext crossOwner,Map<SeedContact,List<ForcePropagation.Orientation>> regionalDirections){
         return issuePropagatedInternal(pair,decision,source,evidence,neighbors,materials,forces,damage,
                 directions==null?Map.of():directions,trace,null,true,crossOwner,true,reservedA,reservedB,regionalDirections);
     }
@@ -318,7 +323,7 @@ public final class ContactCreditLedger {
                                  Map<String,ForcePropagation.Orientation> directions,
                                  java.util.function.Consumer<ForcePropagation.Trace> trace,
                                  Function<String,MaterialProperties> legacyMaterials,boolean bilateral,
-                                 ForcePropagation.CrossOwnerContext crossOwner,boolean materialOnly,int reservedA,int reservedB,Map<GameImpactCredit.Target,ForcePropagation.Orientation> regionalDirections) {
+                                 ForcePropagation.CrossOwnerContext crossOwner,boolean materialOnly,int reservedA,int reservedB,Map<SeedContact,List<ForcePropagation.Orientation>> regionalDirections) {
         // Validate the single source envelope without minting a legacy Q grant.
         lastPropagationFailure="NONE";
         var validated=validateSeeds(pair,decision,source,evidence,materialOnly,reservedA,reservedB);
@@ -360,6 +365,21 @@ public final class ContactCreditLedger {
             // Ambiguous or over-budget cross-owner plans must never destroy the
             // original, independently verified direct-side reservation. Replan
             // with just the uncertain boundary held, without minting Credit/F.
+            if(bilateral&&crossOwner!=null&&!crossValid(pair,pa,pb,crossOwner)){
+                // A shared third-owner cell is not authority to consume both side
+                // budgets there. Hold its owner only, retain independent branches.
+                var contested=contestedOwners(pa,pb);
+                if(!contested.isEmpty()){
+                    if(traces!=null)traces.clear();if(seedAudits!=null)seedAudits.clear();
+                    pa=contactPlan(pair.a().stableKey(),seedsA,sideF,reservedA,evidence,true,neighbors,materials,forces,damage,
+                            directions.getOrDefault(pair.a().stableKey(),ForcePropagation.Orientation.unknown()),
+                            traces==null?null:traces::add,holdCross(crossOwner.forSide(pair.a().stableKey(),pair.b().stableKey()),contested),seedAudits,regionalDirections);
+                    pb=contactPlan(pair.b().stableKey(),seedsB,sideF,reservedB,evidence,false,neighbors,materials,forces,damage,
+                            directions.getOrDefault(pair.b().stableKey(),ForcePropagation.Orientation.unknown()),
+                            traces==null?null:traces::add,holdCross(crossOwner.forSide(pair.b().stableKey(),pair.a().stableKey()),contested),seedAudits,regionalDirections);
+                    if(RogTrace.evidenceSlot(Stage.R06,"SOURCE_PLAN_LOCALIZED_HOLD"))RogTrace.detail(Stage.R06,"SOURCE_PLAN_LOCALIZED_HOLD","credit={} owners={} valid={} authority=NO_NEW_F",validated.id(),contested.size(),crossValid(pair,pa,pb,crossOwner));
+                }
+            }
             if(bilateral&&crossOwner!=null&&!crossValid(pair,pa,pb,crossOwner)){
                 if(RogTrace.evidenceSlot(Stage.R06,"SOURCE_PLAN_FALLBACK"))RogTrace.detail(Stage.R06,"SOURCE_PLAN_FALLBACK","credit={} reason=CROSS_PLAN_CONFLICT_OR_CAP action=HOLD_CROSS_REPLAN authority=NO_NEW_F",validated.id());
                 if(traces!=null)traces.clear();
@@ -452,6 +472,25 @@ public final class ContactCreditLedger {
         }
         return owners.size()<=ForcePropagation.MAX_CROSS_OWNERS;
     }
+    private static Set<String> contestedOwners(ForcePropagation.Result a,ForcePropagation.Result b){
+        record Cell(String owner,String local){}
+        var cells=new HashSet<Cell>();var owners=new HashSet<String>();
+        for(var share:a.shares())cells.add(new Cell(share.target().ownerKey(),share.target().localBlock()));
+        for(var share:b.shares())if(cells.contains(new Cell(share.target().ownerKey(),share.target().localBlock())))owners.add(share.target().ownerKey());
+        return Set.copyOf(owners);
+    }
+    static ForcePropagation.CrossOwnerContext holdCross(ForcePropagation.CrossOwnerContext original,Set<String> owners){
+        var held=Set.copyOf(owners);
+        return new ForcePropagation.CrossOwnerContext(){
+            public Map<String,GameImpactCredit.Owner> owners(){return original.owners();}
+            public List<ForcePropagation.CrossEdge> edges(GameImpactCredit.Target from,ForcePropagation.Orientation inward){
+                return original.edges(from,inward).stream().filter(e->!held.contains(e.target().ownerKey())).toList();
+            }
+            public boolean unresolved(GameImpactCredit.Target from,ForcePropagation.Orientation inward){
+                return original.unresolved(from,inward)||original.edges(from,inward).stream().anyMatch(e->held.contains(e.target().ownerKey()));
+            }
+        };
+    }
     private static ForcePropagation.CrossOwnerContext holdCross(ForcePropagation.CrossOwnerContext original){
         return new ForcePropagation.CrossOwnerContext(){
             public Map<String,GameImpactCredit.Owner> owners(){return original.owners();}
@@ -471,7 +510,7 @@ public final class ContactCreditLedger {
              List<Region> evidence,boolean onA,ForcePropagation.NeighborReader neighbors,
              Function<GameImpactCredit.Target,MaterialProperties> materials,GameImpactCredit.Settings forces,
              DamageModel.Settings damage,ForcePropagation.Orientation direction,
-             java.util.function.Consumer<ForcePropagation.Trace> trace,ForcePropagation.CrossOwnerContext crossOwner,List<SeedAudit> seedAudits,Map<GameImpactCredit.Target,ForcePropagation.Orientation> regionalDirections) {
+             java.util.function.Consumer<ForcePropagation.Trace> trace,ForcePropagation.CrossOwnerContext crossOwner,List<SeedAudit> seedAudits,Map<SeedContact,List<ForcePropagation.Orientation>> regionalDirections) {
         if(!Double.isFinite(sideF)||sideF<0)throw new IllegalArgumentException("invalid contact F");
         var opponents=new HashMap<GameImpactCredit.Target,Set<List<GameImpactCredit.Target>>>();
         var patchSeeds=new HashSet<GameImpactCredit.Target>();
@@ -482,6 +521,7 @@ public final class ContactCreditLedger {
             opponents.computeIfAbsent(self,k->new HashSet<>()).add(other==null?region.opposingCandidates():List.of(other));
         }
         var effective=new HashMap<GameImpactCredit.Target,Double>();
+        Map<GameImpactCredit.Target,Map<ForcePropagation.Orientation,Double>> components=regionalDirections==null?null:new HashMap<>();
         double split=seeds.isEmpty()?0:sideF/(seeds.size()+reserved);
         double contactDamped=0,unresolved=seeds.isEmpty()?sideF:split*reserved,forwardF=0;
         int exact=0,consensus=0,patchConsensus=0,withheld=0,missingMaterial=0,mixedMaterial=0,unproved=0;
@@ -506,6 +546,18 @@ public final class ContactCreditLedger {
                 if(patch)patchConsensus++;else if(possible.size()==1)exact++;else consensus++;
                 double retained=part*DamageModel.contactElasticityTransmissionPercent(e,damage);
                 received+=retained;
+                if(components!=null&&retained>0){
+                    var directionsForGroup=regionalDirections.getOrDefault(new SeedContact(seed,possible),List.of());
+                    if(directionsForGroup.isEmpty())directionsForGroup=List.of(new ForcePropagation.Orientation(null,"DCRT_CONFLICT"));
+                    var byDirection=components.computeIfAbsent(seed,k->new HashMap<>());
+                    double remaining=retained;
+                    for(int i=0;i<directionsForGroup.size();i++){
+                        var d=directionsForGroup.get(i);
+                        if(!d.verified())d=new ForcePropagation.Orientation(null,"DCRT_CONFLICT");
+                        double amount=i==directionsForGroup.size()-1?remaining:Math.min(remaining,retained/directionsForGroup.size());
+                        remaining-=amount;byDirection.merge(d,amount,Double::sum);
+                    }
+                }
                 contactDamped+=part-retained;
                 String proof=patch?"CONTACT_PATCH_CONSENSUS":possible.size()==1?"CONTACT_EXACT":"CONTACT_CONSENSUS";
                 if(RogTrace.sample(Stage.R06,proof))RogTrace.detail(Stage.R06,proof,"seed={} candidates={} candidateCount={} incomingF={} retainedF={} dampedF={} opposingE={}",seed,com.physicaldestroydeform.diagnostics.TraceBudget.sample(possible,4),possible.size(),part,retained,part-retained,e);
@@ -516,7 +568,7 @@ public final class ContactCreditLedger {
         if(!Double.isFinite(forwardF)||Math.abs(sideF-forwardF-contactDamped-unresolved)>tolerance)
             throw new IllegalStateException("direct contact F ledger mismatch");
         if(seedAudits!=null)seedAudits.add(new SeedAudit(owner,seeds,effective,split,sideF,reserved,unresolved,contactDamped,exact,consensus,patchConsensus,withheld,missingMaterial,mixedMaterial,unproved));
-        var plan=ForcePropagation.planTargets(owner,effective,neighbors,materials,forces,damage,direction,trace,crossOwner,regionalDirections);
+        var plan=ForcePropagation.planComponents(owner,effective,neighbors,materials,forces,damage,direction,trace,crossOwner,components);
         if(Math.abs(plan.inputF()-forwardF)>tolerance)throw new IllegalStateException("seed F budget mismatch");
         return new ForcePropagation.Result(plan.shares(),sideF,plan.assignedF(),plan.dampedF(),
                 plan.unresolvedF()+unresolved,plan.candidateQ(),plan.finalQ(),plan.dampedQ(),

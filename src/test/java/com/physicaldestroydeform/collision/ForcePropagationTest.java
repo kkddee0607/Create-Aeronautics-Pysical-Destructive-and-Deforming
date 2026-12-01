@@ -281,9 +281,22 @@ class ForcePropagationTest {
                 graph(Set.of(WORLD+":0,0,0",WORLD+":1,-1,0",WORLD+":1,0,0")),t->material(0),FORCE,DAMAGE,
                 ForcePropagation.Orientation.unknown(),trace::add,null,java.util.Map.of(a,na,b,nb));
         var merged=r.shares().stream().filter(s->s.target().equals(c)).toList();
-        assertEquals(1,merged.size());assertEquals(50,merged.getFirst().allocatedF(),1e-9);
-        assertEquals(4.8,merged.getFirst().rawQ(),1e-9);
-        assertEquals(150,r.assignedF(),1e-9);assertEquals(50,r.unresolvedF(),1e-9);
-        assertTrue(trace.stream().anyMatch(e->e instanceof ForcePropagation.Node n&&n.target().equals(c)&&n.decision().equals("SAFETY_MIXED_REGION_DIRECTION")));
+        assertEquals(1,merged.size());assertEquals(100,merged.getFirst().allocatedF(),1e-9);
+        assertEquals(FORCE.candidate(100),merged.getFirst().rawQ(),1e-9);
+        assertEquals(200,r.assignedF(),1e-9);assertEquals(0,r.unresolvedF(),1e-9);
+        assertTrue(trace.stream().anyMatch(e->e instanceof ForcePropagation.MixedDirections n&&n.target().equals(c)));
+    }
+    @Test void regionalComponentsKeepIndependentForwardRoutes(){
+        var a=at(WORLD,0,0,0);var b=at(WORLD,1,-1,0);var c=at(WORLD,1,0,0);
+        var d=at(WORLD,2,0,0);var e=at(WORLD,1,1,0);
+        var na=new ForcePropagation.Orientation(new FrameMath.Vec(1,0,0),"TEST");
+        var nb=new ForcePropagation.Orientation(new FrameMath.Vec(0,1,0),"TEST");
+        var r=ForcePropagation.planTargets(WORLD,java.util.Map.of(a,100d,b,100d),
+                graph(Set.of(WORLD+":0,0,0",WORLD+":1,-1,0",WORLD+":1,0,0",WORLD+":2,0,0",WORLD+":1,1,0")),
+                t->material(0),FORCE,DAMAGE,ForcePropagation.Orientation.unknown(),null,null,java.util.Map.of(a,na,b,nb));
+        assertEquals(5,r.shares().size());
+        assertEquals(50,r.shares().stream().filter(v->v.target().equals(c)).findFirst().orElseThrow().allocatedF(),1e-9);
+        for(var t:List.of(d,e))assertEquals(25,r.shares().stream().filter(v->v.target().equals(t)).findFirst().orElseThrow().allocatedF(),1e-9);
+        assertEquals(200,r.assignedF(),1e-9);assertEquals(0,r.unresolvedF(),1e-9);
     }
 }

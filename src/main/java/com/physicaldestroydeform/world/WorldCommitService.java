@@ -461,6 +461,13 @@ public final class WorldCommitService {
                     observed.loaded(),false,observed.hasBlockEntity(),observed.unsafeMultiblock(),true,observed.unsafePhysicsPhase());
         return observed;
     }
+    /** S1 root response waits for the original direct operation to settle. */
+    public boolean stressOriginSettled(WorldCommitCore.Intent intent,DamageModel.Settings settings,long deadline){
+        if(fault||core.ioFault())return false;
+        var receipt=journal.receipt(intent.applyId());
+        return StressCommitHandoff.receiptMatches(intent,settings,deadline,receipt)
+                &&(receipt.status()==WorldReceiptJournal.Status.APPLIED||receipt.status()==WorldReceiptJournal.Status.ABORTED);
+    }
     public boolean hasStressReceipt(WorldCommitCore.Intent intent){
         return !fault&&!core.ioFault()&&StressCommitHandoff.receiptMatches(intent,journal.receipt(intent.applyId()));
     }
