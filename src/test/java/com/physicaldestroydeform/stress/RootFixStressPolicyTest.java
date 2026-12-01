@@ -1,6 +1,7 @@
 package com.physicaldestroydeform.stress;
 
 import com.physicaldestroydeform.*;
+import com.physicaldestroydeform.diagnostics.LogSelection;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +22,24 @@ class RootFixStressPolicyTest {
         assertTrue(s.plans().stream().allMatch(n->n.depth()==1&&n.incomingQ()==100));
         assertEquals(120,s.ledger().directQ(),1e-9);assertEquals(200,s.ledger().accountedQ(),1e-9);
         assertEquals(200,s.ledger().reservedQ(),1e-9);
+        assertEquals(30,s.ledger().plasticUnusedQ(),1e-9);
+        assertEquals(50,s.ledger().unusedQ(),1e-9);
+        assertEquals(0,s.ledger().pendingQ(),1e-9);
+        assertEquals(Map.of(Unused.LOOP_OR_LATE_UNUSED,50d),s.ledger().reasons());
+        if(LogSelection.enabled(LogSelection.Channel.STRESS))
+            assertEquals(50,s.unusedBreakdown().values().stream().mapToDouble(Double::doubleValue).sum(),1e-9);
+        else assertTrue(s.unusedBreakdown().isEmpty());
+    }
+    @Test void isolatedS1RootSettlesWithoutDependingOnDiagnosticCollection(){
+        var s=new Session(List.of(new Seed(a,75,null)),Policy.defaults().withRootResponse(true),DamageModel.Settings.defaults(),0);
+        s.advance(c->c.equals(a.cell())?Probe.solid(a):Probe.empty(),0,512);
+        var ledger=s.ledger();
+        assertTrue(ledger.finished());assertTrue(s.plans().isEmpty());
+        assertEquals(75,ledger.reservedQ(),1e-9);assertEquals(75,ledger.accountedQ(),1e-9);
+        assertEquals(75,ledger.unusedQ(),1e-9);assertEquals(0,ledger.pendingQ(),1e-9);
+        assertEquals(0,ledger.directQ(),1e-9);assertEquals(Map.of(Unused.NO_NEIGHBOR,75d),ledger.reasons());
+        assertEquals(LogSelection.enabled(LogSelection.Channel.STRESS)
+                ?Map.of(UnusedDetail.NO_NEIGHBOR,75d):Map.of(),s.unusedBreakdown());
     }
     @Test void s0RemainsUnchanged(){
         var s=new Session(roots(),Policy.defaults(),DamageModel.Settings.defaults(),0);s.advance(this::read,0,512);

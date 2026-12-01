@@ -1,5 +1,7 @@
 package com.physicaldestroydeform.stress;
 import org.junit.jupiter.api.Test;
+import com.physicaldestroydeform.diagnostics.LogSelection;
+import static org.junit.jupiter.api.Assertions.*;
 final class StressPropagationTest {
     @Test void diamond(){StressPropagationSelfTest.diamond();}
     @Test void cycle(){StressPropagationSelfTest.cycle();}
@@ -27,9 +29,18 @@ final class StressPropagationTest {
         var s=new StressPropagation.Session(java.util.List.of(new StressPropagation.Seed(a,100,null),new StressPropagation.Seed(b,50,null)),
                 StressPropagation.Policy.defaults(),com.physicaldestroydeform.DamageModel.Settings.defaults(),0);
         s.advance(c->c.equals(a.cell())?StressPropagation.Probe.solid(a):c.equals(b.cell())?StressPropagation.Probe.solid(b):StressPropagation.Probe.empty(),0,512);
-        org.junit.jupiter.api.Assertions.assertTrue(s.ledger().finished());
-        org.junit.jupiter.api.Assertions.assertEquals(150d,s.ledger().reasons().get(StressPropagation.Unused.LOOP_OR_LATE_UNUSED),1e-9);
-        org.junit.jupiter.api.Assertions.assertEquals(150d,s.unusedBreakdown().get(StressPropagation.UnusedDetail.ROOT_REENTRY),1e-9);
-        org.junit.jupiter.api.Assertions.assertTrue(s.plans().isEmpty());
+        var ledger=s.ledger();
+        assertTrue(ledger.finished());
+        assertEquals(150d,ledger.reservedQ(),1e-9);
+        assertEquals(150d,ledger.unusedQ(),1e-9);
+        assertEquals(150d,ledger.accountedQ(),1e-9);
+        assertEquals(java.util.Map.of(StressPropagation.Unused.LOOP_OR_LATE_UNUSED,150d),ledger.reasons());
+        assertEquals(0d,ledger.directQ(),1e-9);
+        assertEquals(0d,ledger.pendingQ(),1e-9);
+        assertTrue(s.plans().isEmpty());
+        // Detailed accounting is opt-in; the physical ledger is not.
+        assertEquals(LogSelection.enabled(LogSelection.Channel.STRESS)
+                ?java.util.Map.of(StressPropagation.UnusedDetail.ROOT_REENTRY,150d)
+                :java.util.Map.of(),s.unusedBreakdown());
     }
 }

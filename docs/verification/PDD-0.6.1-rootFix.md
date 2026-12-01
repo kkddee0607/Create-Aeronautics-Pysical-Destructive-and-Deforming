@@ -23,3 +23,12 @@
 2. 월드 백업 후 rootFix JAR 하나만 설치. 기존 저장 데이터 삭제 금지. 테스트 A: 바닥 지속 접촉→벽 충돌, Plot-Plot 정면/사선, 실제 5×5 면 및 꼭짓점, 분리 후 재충돌. FEATURE_RESOLUTION/REGION_GAP_COST/F ledger와 신규 승인/중복 거절 기록을 비교. Native 포화는 여전히 차단 가능. 테스트 B: 연성/취성, S1 최초 root 응력/반복 진입 차단, 교차 owner 및 split, 재시작. RESPONSE_SUMMARY, STRESS_JOB_SUMMARY, APPLY_RECEIPT, PDD-MOVE 및 오류 제출. 동일 예약의 Q 보존, 원본 피해 선행, 중복 적용 없음, 정상 종료 확인. 상세 로그는 기존 DEBUG 채널 설정으로 제한 활성화.
 
 이 ZIP은 전체 소스 TEST-APPLY 후보이며 요구 기능 전체 구현 완료/배포 승인본이 아니다.
+
+## 0.6.1-rootFix-buildFix — 2026-12-01
+- 기준 main `c85118d180d76bc7efb850901bdf22c2d5612820`, tree `93f94c9047eff6fe0c82b35d24edf30271f8657b`. 직전 TEST-APPLY ZIP 447개 파일로 계산한 전체 Git tree가 일치.
+- 실제 Actions run 46625704637 / job 142566737137: compileJava, compileTestJava, processResources, test (928/928), jar 성공. build 중 duoDcrtLogOffTest 203개 중 1개 실패. StressPropagationTest.rootReentryDiagnosticPreservesOriginalLedger line 32에서 상세 진단 Map.get(ROOT_REENTRY)의 null unboxing NPE. JAR 업로드 생략.
+- 원인: StressPropagation.Session의 상세 진단 Map은 LogSelection.Channel.STRESS 활성 시에만 할당/집계되고 OFF에서는 빈 Map 반환이 계약이다. 물리 Ledger의 unused/reasons는 항상 집계된다. 기존 테스트는 OFF에서 상세 진단 150 Q를 무조건 기대했다.
+- 수정: 기존 S0 테스트는 ON에서 ROOT_REENTRY=150, OFF에서 빈 Map을 정확히 검증하고 두 모드 모두 reserved=unused=accounted=150, direct=pending=0, 원인 LOOP_OR_LATE_UNUSED=150, plans=0을 검증한다. S1 200 Q 회귀 테스트에는 direct=120, plasticUnused=30, unused=50, pending=0 및 ON/OFF 상세 집계를 추가하고, 고립 root 75 Q 전체 NO_NEIGHBOR 정산 회귀 테스트 1개를 추가했다.
+- 기존 StressPropagation, StressRuntime, 저장 형식, 물리 정책 및 수치 불변. 새 의존성 및 진단 강제 활성화 없음. 기존 전체·ON·OFF 테스트 필터와 Actions/Wrapper 불변. 표시 버전만 `0.6.1-rootFix-buildFix`로 변경; 원장 알고리즘 revision은 유지. 실제 수정본 테스트 예상 수: 전체 929, focused 각 204 (이전 실행과 동일한 테스트 발견 조건 가정). 실제 결과 아님.
+- Java 21 전체 282개 문법 파싱 오류 0. 테스트의 Q 기대값과 ON/OFF 분기 정적 검토. 실제 Gradle/JUnit/Actions/인게임은 사용자 검증 대기. 이전 rootFix의 Native/DCRT/회전/Lineage 등 미구현 항목은 이번 빌드 오류 수정으로 해결되지 않았다.
+- 사용자: incoming ZIP 하나를 새 ZIP으로 교체 후 Apply, Manual Build. 필요 시 `./gradlew clean test --no-daemon`, `./gradlew build --no-daemon`, `./gradlew duoDcrtLogOffTest duoDcrtTest --no-daemon`. 이전 월드 백업 권장.
