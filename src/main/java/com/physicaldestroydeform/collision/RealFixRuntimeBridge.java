@@ -90,6 +90,11 @@ public final class RealFixRuntimeBridge {
     private final WorldClearanceVerifier worldClearance=new WorldClearanceVerifier();
     private final ForceCalibration forceCalibration=new ForceCalibration();
     private final PreviewDamageLedger preview=new PreviewDamageLedger();
+    // IDS 1.0.11 IPC: per-Plot new-impact evaluation budget and two-frame impact peak.
+    private final PlotImpactScheduler impactScheduler=new PlotImpactScheduler();
+    private final ImpactPeakCollector peakCollector=new ImpactPeakCollector();
+    /** Operator opt-out restores first-frame sealing (IDS 1.0.10 behaviour) for comparison runs. */
+    static final boolean TWO_FRAME_PEAK=!"false".equalsIgnoreCase(System.getProperty("pdd.ipc.twoFramePeak","true"));
     enum PreviewMode {
         OFF, SUMMARY, FULL;
         static PreviewMode parse(String configured) {
@@ -268,7 +273,7 @@ public final class RealFixRuntimeBridge {
 
     public void clear() {
         credit.clear();regionLedger.clear();worldClearance.clear();tracked.clear();generations.clear();lastLocalGap=null;lastFullGap=null;
-        contactHistory.clear();
+        contactHistory.clear();impactScheduler.clear();peakCollector.clear();
         runId=UUID.randomUUID().toString();
         refreshDropBaseline();
         credited=observed=zero=missingOwner=ambiguousOwners=missingTarget=0;
@@ -429,6 +434,11 @@ public final class RealFixRuntimeBridge {
         final boolean fullTrace=DETAIL_ENABLED&&Boolean.parseBoolean(System.getProperty("pdd.diagnostics.fullTrace",
                 "false"));
         if(plotCommit!=null)plotCommit.refreshLifecycle(now);
+        for(var expired:impactScheduler.begin(now)){
+            // Evidence that waited past its TTL is dropped, never turned into a late impact.
+            if(RogTrace.eventSlot(Stage.R05,"PENDING_EXPIRED"))RogTrace.detail(Stage.R05,"PENDING_EXPIRED","pair={}/{} originTick={} nativeTick={} records={} ageTicks={} Q=0",
+                    expired.pair().a().stableKey(),expired.pair().b().stableKey(),expired.originTick(),expired.nativeTick(),expired.records().size(),now-expired.originTick());
+        }
         final boolean complete=NativeCollisionTelemetry.dropped()==lastDropped
                 && NativeCollisionTelemetry.malformed()==lastMalformed
                 && com.physicaldestroydeform.diagnostics.SableContactQueue.dropped()==lastCallbackDropped
@@ -544,7 +554,11 @@ public final class RealFixRuntimeBridge {
                 Pair pair=owners.pair();
                 ownerPairCounts.merge(new SceneKey(stamp.dimension,stamp.tick,pair.a().stableKey(),pair.b().stableKey()),1,Integer::sum);
             }
-            for(var group:batch.groups()) {
+            // IPC: first-impact evidence waiting for a budget slot is evaluated
+            // before this tick's new candidates. Stable sort keeps batch order otherwise.
+            var orderedGroups=new ArrayList<>(batch.groups());
+            orderedGroups.sort(Comparator.comparing(g->{var o=resolvedOwners.get(g.runtimePair());return o==null||!impactScheduler.hasPending(o.pair());}));
+            for(var group:orderedGroups) {
                 observed++;
                 RogTrace.context(stamp.dimension,stamp.tick,group.runtimePair(),null);
                 if(fullTrace && logCounts[0]++<MAX_LOG_PER_TICK)logObservation(log,group,batch);
@@ -583,13 +597,37 @@ public final class RealFixRuntimeBridge {
                 if(t==null){contacted.add(pair);zero++;continue;}
                 boolean fullPairArmed=beforeAudit.phase()==Phase.ARMED&&t.lastSeparatedTick>t.lastSeen;
                 var massSafe=massEpochs.validate(stamp.dimension,stamp.tick,records);
-                var quality=batchQuality.complete()&&massSafe.maskedFrames()!=0?NativeObservationQuality.MASS_EPOCH_UNKNOWN:batchQuality;
-                boolean sourceComplete=quality.complete();
+                // A masked owner COM frame invalidates this Pair's evidence whether or not the poll was capped.
+                var quality=batchQuality.pairEvidenceUsable()&&massSafe.maskedFrames()!=0?NativeObservationQuality.MASS_EPOCH_UNKNOWN:batchQuality;
+                // IDS 1.0.11 IPC: a capped poll is quality information, not a veto for this Pair.
+                boolean sourceComplete=quality.pairEvidenceUsable();
+                // First-impact evidence refused a budget slot earlier is evaluated with its
+                // ORIGINAL records/PRE/tick: a later, already-touching frame has no PRE gap.
+                final var resumed=impactScheduler.take(pair);
+                final List<NativeCollisionTelemetry.Contact> evidence=resumed!=null?resumed.records():massSafe.contacts();
+                final List<CollisionFrame.Snapshot> evidencePre=resumed!=null?resumed.pre():pre;
+                final long evidenceTick=resumed!=null?resumed.nativeTick():stamp.tick;
+                if(resumed!=null){
+                    sourceComplete=true;
+                    if(RogTrace.eventSlot(Stage.R05,"PENDING_RESUMED"))RogTrace.detail(Stage.R05,"PENDING_RESUMED","pair={}/{} originTick={} nativeTick={} records={} quality={} ageTicks={}",
+                            pair.a().stableKey(),pair.b().stableKey(),resumed.originTick(),resumed.nativeTick(),resumed.records().size(),resumed.quality(),now-resumed.originTick());
+                }
+                if(sourceComplete&&(resumed!=null||DcrtContactBatch.newImpactCandidate(pair,evidence,evidencePre,evidenceTick,t.regionHistory))
+                        &&!impactScheduler.tryAcquire(pair)){
+                    // Over the per-Plot budget: keep the first-observation evidence, change no
+                    // region/credit state, and do not let absence imply separation.
+                    boolean kept=impactScheduler.defer(resumed!=null?resumed:new PlotImpactScheduler.Pending(pair,now,evidenceTick,evidence,evidencePre,quality));
+                    contacted.add(pair);zero++;
+                    if(RogTrace.eventSlot(Stage.R05,kept?"PLOT_BUDGET_DEFER":"PLOT_BUDGET_PENDING_FULL"))RogTrace.detail(Stage.R05,kept?"PLOT_BUDGET_DEFER":"PLOT_BUDGET_PENDING_FULL",
+                            "pair={}/{} usedA={} usedB={} maxPerPlot={} pending={} records={} Q=0",pair.a().stableKey(),pair.b().stableKey(),
+                            impactScheduler.used(pair.a().stableKey()),impactScheduler.used(pair.b().stableKey()),PlotImpactScheduler.MAX_NEW_IMPACT_PAIRS_PER_PLOT,impactScheduler.pendingCount(),evidence.size());
+                    continue;
+                }
                 long r2Start=LogSelection.enabled(LogSelection.Channel.PERF)?System.nanoTime():0;
                 final DcrtContactBatch selection;
                 int gapRequestStart=gapRequests.size();
                 try {
-                    selection=DcrtContactBatch.select(server,pair,massSafe.contacts(),pre,stamp.tick,now,sourceComplete,quality==NativeObservationQuality.NATIVE_POLL_CAP&&massSafe.maskedFrames()==0,fullPairArmed,credit.settings(),t.regionHistory,
+                    selection=DcrtContactBatch.select(server,pair,evidence,evidencePre,evidenceTick,now,sourceComplete,fullPairArmed,credit.settings(),t.regionHistory,
                             track->gapRequests.add(new GapRequest(pair,track)));
                 }catch(RuntimeException invalid){
                     gapRequests.subList(gapRequestStart,gapRequests.size()).clear();
@@ -605,6 +643,13 @@ public final class RealFixRuntimeBridge {
                 boolean auditEligible=selection.authorized();
                 // Exclude even an unsealed direct candidate from the secondary graph.
                 if(auditEligible)directAuthorized.add(pair);
+                // Two-frame peak: a Credit parked in an earlier frame for this Pair takes
+                // this frame's verified same-region records (never ones authorized now),
+                // and the still unsealed Pair stays out of its own transport graph.
+                if(peakCollector.parked(pair)){
+                    directAuthorized.add(pair);
+                    if(quality.pairEvidenceUsable())peakCollector.observe(pair,now,peakSamples(pair,massSafe.contacts(),selection.records(),pre));
+                }
                 double currentPeak=auditEligible?selection.peak():group.forcePeak();
                 long r2Nanos=r2Start==0?0:System.nanoTime()-r2Start;
                 if(auditEligible){
@@ -889,15 +934,15 @@ public final class RealFixRuntimeBridge {
                         r2ShapeChecks+=Math.max(0,damageRegions.checksA()+damageRegions.checksB()-regions.checksA()-regions.checksB());
                     // Freeze decisions in batch order; all plans/offers run
                     // only after the contact graph has been finalized below.
-                    Runnable deferred=()-> {
+                    ImpactPeakCollector.Seal deferred=(issuedDecision,crossOwnerContext)-> {
                     RogTrace.context(stamp.dimension,stamp.tick,group.runtimePair(),pair);
-                    RogTrace.episode(result.episodeGeneration());
+                    RogTrace.episode(issuedDecision.episodeGeneration());
                     try {
-                    if(result.credited()&&(currentGeneration(stamp.dimension,pair.a().stableKey())!=pair.a().generation()
+                    if(issuedDecision.credited()&&(currentGeneration(stamp.dimension,pair.a().stableKey())!=pair.a().generation()
                             ||currentGeneration(stamp.dimension,pair.b().stableKey())!=pair.b().generation()))
                         throw new IllegalStateException("stale owner generation before deferred plan");
                     var materialSnapshot=MaterialRegistry.snapshot();
-                    if(result.credited()&&materialSnapshot.generation()!=reservedMaterialGeneration)
+                    if(issuedDecision.credited()&&materialSnapshot.generation()!=reservedMaterialGeneration)
                         throw new IllegalStateException("material generation changed before contact seal");
                     var targetMaterials=new TargetMaterials(server,stamp.dimension,materialSnapshot);
                     for(var item:positionalMaterials.entrySet())if(!item.getValue().equals(Optional.ofNullable(targetMaterials.resolve(item.getKey()))))
@@ -906,7 +951,7 @@ public final class RealFixRuntimeBridge {
                     // Sable 2.0.6 exports opposing local manifold normals per
                     // native record. Validate each pair, then average all
                     // witnesses in the SAME owner-local effect frame.
-                    var nativeNormal=result.credited()?preAuthNormal
+                    var nativeNormal=issuedDecision.credited()?preAuthNormal
                             :NativeEffectDirection.unknown("NOT_CREDITED");
                     // Trace only accepted credits. The ledger buffers edge receipts
                     // transiently, emits after validation and never persists them.
@@ -925,7 +970,7 @@ public final class RealFixRuntimeBridge {
                                             "layer={} parent={} child={} parentReceivedF={} parentLocalF={} " +
                                             "parentOutgoingF={} directionWeight={} sentF={} " +
                                             "normalFrame=OWNER_LOCAL normal={} normalEvidence={} mutation=OFF",
-                                            pair.a().stableKey(),pair.b().stableKey(),result.episodeGeneration(),
+                                            pair.a().stableKey(),pair.b().stableKey(),issuedDecision.episodeGeneration(),
                                             edge.parent().ownerKey(),edge.layer(),edge.parent().localBlock(),
                                             edge.child().localBlock(),edge.parentReceivedF(),edge.parentLocalF(),
                                             edge.parentOutgoingF(),edge.directionWeight(),edge.sentF(),
@@ -935,7 +980,7 @@ public final class RealFixRuntimeBridge {
                                     { if(RogTrace.legacySlot(LogSelection.Channel.FORCE)) log.info("[PDD-F-MERGE] credit={}/{} generation={} owner={} " +
                                             "layer={} child={} parentCount={} totalReceivedF={} " +
                                             "processedOnce={} mutation=OFF",
-                                            pair.a().stableKey(),pair.b().stableKey(),result.episodeGeneration(),
+                                            pair.a().stableKey(),pair.b().stableKey(),issuedDecision.episodeGeneration(),
                                             receipt.child().ownerKey(),receipt.layer(),receipt.child().localBlock(),
                                             receipt.parentCount(),receipt.totalReceivedF(),receipt.processedOnce()); }
                                 } else if(traceEvent instanceof ForcePropagation.Node node) {
@@ -944,7 +989,7 @@ public final class RealFixRuntimeBridge {
                                                     "dampedF={} recoveredTerminalF={} thresholdDiscardF={} " +
                                                     "candidateQ={} finalQ={} candidates={} paidChildren={} " +
                                                     "decision={} mutation=OFF",
-                                            pair.a().stableKey(),pair.b().stableKey(),result.episodeGeneration(),
+                                            pair.a().stableKey(),pair.b().stableKey(),issuedDecision.episodeGeneration(),
                                             node.target().ownerKey(),node.layer(),node.target().localBlock(),
                                             node.receivedF(),node.localF(),node.forwardedF(),node.dampedF(),
                                             node.terminalRecoveredF(),node.discardedF(),node.rawQ(),
@@ -952,22 +997,22 @@ public final class RealFixRuntimeBridge {
                                 } else if(traceEvent instanceof ForcePropagation.Cutoff cutoff) {
                                     { if(RogTrace.legacySlot(LogSelection.Channel.FORCE)) log.info("[PDD-F-CUTOFF] credit={}/{} generation={} owner={} " +
                                                     "layer={} parent={} child={} F={} reason={} mutation=OFF",
-                                            pair.a().stableKey(),pair.b().stableKey(),result.episodeGeneration(),
+                                            pair.a().stableKey(),pair.b().stableKey(),issuedDecision.episodeGeneration(),
                                             cutoff.from().ownerKey(),cutoff.layer(),cutoff.from().localBlock(),
                                             cutoff.to()==null?"NONE":cutoff.to().localBlock(),
                                             cutoff.rejectedF(),cutoff.reason()); }
                                 }
                             }:null;
                     long propagationStart=LogSelection.enabled(LogSelection.Channel.PERF)?System.nanoTime():0;
-                    var propagationReader=result.credited()?OwnerResolver.propagationSnapshot(server,stamp.dimension):null;
-                    int reserveA=result.credited()?damageRegions.reservedA():0,reserveB=result.credited()?damageRegions.reservedB():0;
-                    ContactCreditLedger.Grant grant=result.credited()?regionLedger.issueContactSeeds(
-                            pair,result,ContactCreditLedger.Source.SABLE_POST_EFFECT,damageRegions.regions(),reserveA,reserveB,
+                    var propagationReader=issuedDecision.credited()?OwnerResolver.propagationSnapshot(server,stamp.dimension):null;
+                    int reserveA=issuedDecision.credited()?damageRegions.reservedA():0,reserveB=issuedDecision.credited()?damageRegions.reservedB():0;
+                    ContactCreditLedger.Grant grant=issuedDecision.credited()?regionLedger.issueContactSeeds(
+                            pair,issuedDecision,ContactCreditLedger.Source.SABLE_POST_EFFECT,damageRegions.regions(),reserveA,reserveB,
                             propagationReader,
                             target->OwnerResolver.matchesSnapshot(propagationReader,target)?targetMaterials.material(target):null,credit.settings(),damageSettings,
                             nativeNormal.owners(),targetDirections.hasProvenSeed()||fTrace!=null
                                     ?event->{targetDirections.trace(event);if(fTrace!=null)fTrace.accept(event);}:null,
-                            contactGraph.planContext(),selection.seedContacts()):null;
+                            crossOwnerContext,selection.seedContacts()):null;
                     long propagationNanos=propagationStart==0?0:System.nanoTime()-propagationStart;
                     if(grant!=null){if(RogTrace.sample(Stage.R06,grant.status().name()))RogTrace.detail(Stage.R06,grant.status().name(),"credit={} issuedQ={} inputF={} dampedF={} unresolvedF={} unusedQ={} targetsA={} targetsB={} failure={} elapsedNs={}",grant.id(),grant.issuedQ(),grant.inputF(),grant.dampedF(),grant.unresolvedF(),grant.unused(),grant.a().size(),grant.b().size(),regionLedger.lastPropagationFailure(),propagationNanos);}
                     boolean granted=grant!=null && grant.credited();
@@ -982,11 +1027,11 @@ public final class RealFixRuntimeBridge {
                         long initialB=fb==null?0:fb.shares().stream().filter(v->v.layer()==0).count();
                         RogTrace.detail(Stage.R06,"F_PLAN_SUMMARY","credit={} initialEffectiveA={} initialEffectiveB={} propagatedA={} propagatedB={} inputF={} unresolvedF={} issuedQ={} accountedQ={} reservedA={} reservedB={}",grant.id(),initialA,initialB,fa==null?0:fa.shares().size()-initialA,fb==null?0:fb.shares().size()-initialB,grant.inputF(),grant.unresolvedF(),grant.issuedQ(),grant.accounted(),damageRegions.reservedA(),damageRegions.reservedB());
                     }
-                    if(granted&&RogTrace.eventSlot(Stage.R06,"DCRT_CREDIT_SEAL"))RogTrace.detail(Stage.R06,"DCRT_CREDIT_SEAL","credit={} state=GRANTED eligiblePeak={} inputF={} issuedQ={} sideA={} sideB={} seedsA={} seedsB={} unusedQ={}",grant.id(),result.peakForce(),grant.inputF(),grant.issuedQ(),grant.allocatedA(),grant.allocatedB(),grant.a().size(),grant.b().size(),grant.unused());
-                    if(result.credited() && !granted) {
-                        var pendingId=new ContactCreditLedger.CreditId(pair,result.episodeGeneration());
+                    if(granted&&RogTrace.eventSlot(Stage.R06,"DCRT_CREDIT_SEAL"))RogTrace.detail(Stage.R06,"DCRT_CREDIT_SEAL","credit={} state=GRANTED eligiblePeak={} inputF={} issuedQ={} sideA={} sideB={} seedsA={} seedsB={} unusedQ={}",grant.id(),issuedDecision.peakForce(),grant.inputF(),grant.issuedQ(),grant.allocatedA(),grant.allocatedB(),grant.a().size(),grant.b().size(),grant.unused());
+                    if(issuedDecision.credited() && !granted) {
+                        var pendingId=new ContactCreditLedger.CreditId(pair,issuedDecision.episodeGeneration());
                         boolean sealed=regionLedger.lookup(pendingId)!=null;
-                        boolean aborted=!sealed&&credit.abortUnissued(pair,result);
+                        boolean aborted=!sealed&&credit.abortUnissued(pair,issuedDecision);
                         if(sealed)selection.finish(true);else if(aborted)selection.finish(false);else selection.quarantine();
                         String failure=(grant==null?"NULL":grant.status().name())+":"+regionLedger.lastPropagationFailure()+":"+aborted;
                         boolean showFailure=!failure.equals(t.lastGrantFailure)||t.lastGrantFailureTick<0||now-t.lastGrantFailureTick>=VERF_SAMPLE_TICKS;
@@ -995,13 +1040,13 @@ public final class RealFixRuntimeBridge {
                                         "requestedQ={} ledgerStatus={} failure={} rolledBack={} " +
                                         "reason=UNSEALED_NO_WORLD_COMMIT mutation=OFF",
                                 pair.a().stableKey(),pair.b().stableKey(),stamp.tick,
-                                currentPeak,result.peakForce(),result.issuedQ(),
+                                currentPeak,issuedDecision.peakForce(),issuedDecision.issuedQ(),
                                 grant==null?"NULL":grant.status(),regionLedger.lastPropagationFailure(),aborted);}
                     }
                     if(granted) {
                         t.lastGrantFailure="";
                         { if(RogTrace.eventSlot(Stage.R06,"CONTACT_SEED_SEALED"))RogTrace.detail(Stage.R06,"CONTACT_SEED_SEALED","credit={} directRegions={} finalRegions={} reservedA={} reservedB={} ownerLocalPatchSeeds={} state=ISSUED",grant.id(),directRegions.regions().size(),damageRegions.regions().size(),reserveA,reserveB,damageRegions.patchSeeds().size()); }
-                        if(RogTrace.sample(Stage.R06,"SEALED_CREDIT"))RogTrace.detail(Stage.R06,"SEALED_CREDIT","credit={} propagationA={} propagationB={} owners={} rawF={} cappedF={} Q={}",grant.id(),grant.propagationA()==null?"NONE":grant.propagationA().endReason(),grant.propagationB()==null?"NONE":grant.propagationB().endReason(),nativeNormal.owners(),currentPeak,result.peakForce(),grant.issuedQ());
+                        if(RogTrace.sample(Stage.R06,"SEALED_CREDIT"))RogTrace.detail(Stage.R06,"SEALED_CREDIT","credit={} propagationA={} propagationB={} owners={} rawF={} cappedF={} Q={}",grant.id(),grant.propagationA()==null?"NONE":grant.propagationA().endReason(),grant.propagationB()==null?"NONE":grant.propagationB().endReason(),nativeNormal.owners(),currentPeak,issuedDecision.peakForce(),grant.issuedQ());
                         targetDirections.bind(grant,credit.settings(),targetMaterials::material);
                         if(DETAIL_ENABLED){ if(RogTrace.legacySlot(LogSelection.Channel.DEFORM)) log.info("[PDD-DEFORM-EVIDENCE] credit={} {}",grant.id(),targetDirections.summary()); }
                         t.lastCreditedPeak=currentPeak;
@@ -1012,14 +1057,14 @@ public final class RealFixRuntimeBridge {
                                         "regionalReimpact={} movedSurface={} verifiedCells={} " +
                                         "spreadStatus={} reason={} mutation=WORLD_STATIC_ONLY",
                                 pair.a().stableKey(),pair.b().stableKey(),stamp.tick,grant.id(),
-                                "SABLE_POST_EFFECT",currentPeak,result.issuedQ(),result.reason(),
+                                "SABLE_POST_EFFECT",currentPeak,issuedDecision.issuedQ(),issuedDecision.reason(),
                                 nativeApproach,regionalReimpact,regionMoved,regions.regions().size(),
                                 grant.status(),"APPROVED"); }
                         { if(RogTrace.legacySlot(LogSelection.Channel.PERF)) log.info("[PDD-F-PERF] credit={} planNanos={} ownerCount=2 " +
                                         "maxNodesPerSide={} eventF={} eventQCap={} rawPeak={} fSaturated={} " +
                                         "normalMode={} traceEnabled={} includesTraceOutput={} mutation=OFF",
                                 grant.id(),propagationNanos,ForcePropagation.MAX_NODES_PER_SIDE,
-                                result.peakForce(),result.issuedQ(),group.forcePeak(),
+                                issuedDecision.peakForce(),issuedDecision.issuedQ(),group.forcePeak(),
                                 group.forcePeak()>GameImpactCredit.MAX_GAME_F,nativeNormal.reason(),
                                 F_TRACE_ENABLED,F_TRACE_ENABLED); }
                         { if(RogTrace.legacySlot(LogSelection.Channel.PERF)) log.info("[PDD-NORMAL-PERF] credit={} regionalAuditNanos={} availableRecords={} " +
@@ -1107,7 +1152,7 @@ public final class RealFixRuntimeBridge {
                                             "unusedQ={} mutation=OFF",
                                     grant.id(),pair.a().stableKey(),pair.b().stableKey(),
                                     grant.propagationA().finalQ(),grant.propagationB().finalQ(),
-                                    result.allocation().sideA(),result.allocation().sideB(),
+                                    issuedDecision.allocation().sideA(),issuedDecision.allocation().sideB(),
                                     grant.allocatedA(),grant.allocatedB(),
                                     grant.propagationA().audit().thresholdDiscardQ(),
                                     grant.propagationB().audit().thresholdDiscardQ(),
@@ -1138,7 +1183,7 @@ public final class RealFixRuntimeBridge {
                             }
                         }
                         // Only the first approved frame of each actually issued grant.
-                        forceCalibration.record(result.peakForce(),credit.settings());
+                        forceCalibration.record(issuedDecision.peakForce(),credit.settings());
                         multiGroupCredits++;
                         multiRegions+=grant.observedRegions();
                         // Native n1/n2 are only directional candidates. The existing
@@ -1152,16 +1197,17 @@ public final class RealFixRuntimeBridge {
                                     Map.of(),"OWNER_MASS_EPOCH_FRAME_UNVERIFIED",0);
                         } else if(!nativeNormal.owners().isEmpty()&&pair.a().stableKey().startsWith("PLOT:")
                                 &&pair.b().stableKey().startsWith("PLOT:")) {
-                            witness=NativePlotDirection.prepare(selection.records(),pre).ownerLocalDirection(
-                                    stamp.dimension,stamp.tick,group.runtimePair().lowId(),group.runtimePair().highId());
+                            // Same capture as the authorized records (a resumed Pair keeps its first frame).
+                            witness=NativePlotDirection.prepare(selection.records(),evidencePre).ownerLocalDirection(
+                                    stamp.dimension,evidenceTick,group.runtimePair().lowId(),group.runtimePair().highId());
                         } else if(!nativeNormal.owners().isEmpty()) {
-                            long earliest=pre.stream()
+                            long earliest=evidencePre.stream()
                                     .filter(p->p.phase()==CollisionFrame.Phase.PRE_SOLVER
-                                            && p.serverTick()==stamp.tick
+                                            && p.serverTick()==evidenceTick
                                             && stamp.dimension.equals(p.dimension()))
                                     .mapToLong(CollisionFrame.Snapshot::epoch)
                                     .min().orElse(-1);
-                            var axes=NativeEffectDirection.gridAxes(nativeNormal,stamp.tick,earliest);
+                            var axes=NativeEffectDirection.gridAxes(nativeNormal,evidenceTick,earliest);
                             witness=new NativePlotDirection.Prepared.DirectionResult(axes,
                                     axes.isEmpty()?"F_VECTOR_VALID_GRID_AXIS_NOT_APPLICABLE":nativeNormal.reason(),
                                     nativeNormal.corroboratedRecords());
@@ -1206,7 +1252,7 @@ public final class RealFixRuntimeBridge {
                                 log.warn("[PDD-F-PLAN-REJECT] pair={}/{} generation={} " +
                                                 "reason={} sourceStatus={} mutation=OFF",
                                         pair.a().stableKey(),pair.b().stableKey(),
-                                        result.episodeGeneration(),
+                                        issuedDecision.episodeGeneration(),
                                         regionLedger.lastPropagationFailure(),grant.status());
                         }
                     }
@@ -1229,19 +1275,19 @@ public final class RealFixRuntimeBridge {
                             stamp.dimension,stamp.tick,group.runtimePair().lowId(),group.runtimePair().highId(),
                             group.originalRecordCount(),group.forcePeak(),previousSeparated,separationEvidenceTick,
                             phaseBefore,armedFromGap,aabbClosing,
-                            Double.isFinite(rise)?Double.toString(rise):"UNKNOWN",result.phase(),
-                            grant!=null&&!granted?"LEDGER_"+grant.status():result.reason().name(),result.episode(),
-                            result.episodeGeneration(),result.authorizationTick(),
+                            Double.isFinite(rise)?Double.toString(rise):"UNKNOWN",issuedDecision.phase(),
+                            grant!=null&&!granted?"LEDGER_"+grant.status():issuedDecision.reason().name(),issuedDecision.episode(),
+                            issuedDecision.episodeGeneration(),issuedDecision.authorizationTick(),
                             granted?grant.issuedQ():0.0,granted?grant.allocatedA():0.0,
                             granted?grant.allocatedB():0.0,granted?grant.unused():0.0,
-                            regions.status(),"PAIR_EPISODE_"+result.episodeGeneration()); }
+                            regions.status(),"PAIR_EPISODE_"+issuedDecision.episodeGeneration()); }
                     } catch(RuntimeException unsupported) {
-                        if(RogTrace.sample(Stage.R06,"PLAN_EXCEPTION"))RogTrace.detail(Stage.R06,"PLAN_EXCEPTION","episode={} type={} message={}",result.episodeGeneration(),unsupported.getClass().getName(),unsupported.getMessage());
+                        if(RogTrace.sample(Stage.R06,"PLAN_EXCEPTION"))RogTrace.detail(Stage.R06,"PLAN_EXCEPTION","episode={} type={} message={}",issuedDecision.episodeGeneration(),unsupported.getClass().getName(),unsupported.getMessage());
                         // An unsealed approval must not consume authorization.
-                        if(result.credited()){
-                            boolean sealed=regionLedger.lookup(new ContactCreditLedger.CreditId(pair,result.episodeGeneration()))!=null;
+                        if(issuedDecision.credited()){
+                            boolean sealed=regionLedger.lookup(new ContactCreditLedger.CreditId(pair,issuedDecision.episodeGeneration()))!=null;
                             if(sealed)selection.finish(true);
-                            else if(credit.abortUnissued(pair,result))selection.finish(false);
+                            else if(credit.abortUnissued(pair,issuedDecision))selection.finish(false);
                             else selection.quarantine();
                         }
                         zero++;
@@ -1249,7 +1295,16 @@ public final class RealFixRuntimeBridge {
                                 stamp.dimension,stamp.tick,unsupported.getClass().getSimpleName());
                     } finally {RogTrace.clearContext();}
                     };
-                    if(result.credited())deferredPlans.add(deferred);else deferred.run();
+                    if(result.credited()){
+                        // IDS 1.0.11 two-frame peak: park the approved, still unsealed Credit
+                        // for exactly one later frame of the same region, then seal once.
+                        final Decision firstFrame=result;
+                        var directions=selection.approvedDirections(pair);
+                        if(TWO_FRAME_PEAK&&!directions.isEmpty()&&peakCollector.park(pair,now,firstFrame,directions,deferred)){
+                            if(RogTrace.eventSlot(Stage.R06,"F_PEAK_COLLECTING"))RogTrace.detail(Stage.R06,"F_PEAK_COLLECTING","pair={}/{} episode={} F0={} Q0={} regions={} window=NEXT_FRAME",
+                                    pair.a().stableKey(),pair.b().stableKey(),firstFrame.episodeGeneration(),firstFrame.peakForce(),firstFrame.issuedQ(),directions.size());
+                        }else deferredPlans.add(()->deferred.seal(firstFrame,contactGraph.planContext()));
+                    }else deferred.seal(result,contactGraph.planContext());
                 } catch(RuntimeException unsupported) {
                     if(RogTrace.sample(Stage.R05,"BRIDGE_EXCEPTION"))RogTrace.detail(Stage.R05,"BRIDGE_EXCEPTION","type={} message={}",unsupported.getClass().getName(),unsupported.getMessage());
                     if(authorization!=null&&authorization.credited()){
@@ -1294,6 +1349,9 @@ public final class RealFixRuntimeBridge {
                 { if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-CROSS-OWNER-SUMMARY] tick={} positivePairs={} admittedTotal={} detailedLogged={} suppressedPairs={} proof=CURRENT_NATIVE",
                         stamp.tick,positiveCrossPairs,positiveCrossEdges,crossDetailedEmitted,positiveCrossPairs-crossDetailedEmitted); }
             RogTrace.clearContext();
+            // Credits parked in an earlier frame are older impacts: seal them first,
+            // with this frame's finalized (current-stamp) cross-owner graph.
+            sealDuePeaks(now,stamp.dimension,contactGraph.planContext(),log);
             for(Runnable plan:deferredPlans)plan.run();
             RogTrace.clearContext();
             if((!secondary.isEmpty()||!directAuthorized.isEmpty())&&(fullTrace||!directAuthorized.isEmpty()||now%VERF_SAMPLE_TICKS==0)&&logCounts[0]++<MAX_LOG_PER_TICK)
@@ -1301,6 +1359,9 @@ public final class RealFixRuntimeBridge {
                         stamp.tick,directAuthorized.size(),secondary.size(),contactGraph.historySize(),contactGraph.stats(),
                         capture.sourceGameTick(),contactGraph.liveGameTick(),capture.captureServerTick(),now,contactGraph.runtimeStatus()); }
         }
+        // A one-frame impact (no later native frame in its dimension) is sealed with
+        // F0 now, without a cross-owner graph: its own stamp is no longer current.
+        sealDuePeaks(now,null,null,log);
         for(var sample:contactBudgetTop.samples())
             { if(RogTrace.legacySlot(LogSelection.Channel.FORCE)) log.warn("[PDD-CONTACT-BUDGET] credit={} unresolvedRatio={} unresolvedF={} " +
                             "reasonA={} reasonB={} nativeCap={} regionStatus={} " +
@@ -1734,6 +1795,34 @@ public final class RealFixRuntimeBridge {
             }
         }
     }
+    /** Verified owner-local directions and F of this frame's records, excluding
+     * records just authorized as a new Credit (one native F never feeds two Credits). */
+    private static List<ImpactPeakCollector.Sample> peakSamples(Pair pair,List<NativeCollisionTelemetry.Contact> records,
+            List<NativeCollisionTelemetry.Contact> authorizedNow,List<CollisionFrame.Snapshot> pre){
+        var exclude=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<NativeCollisionTelemetry.Contact,Boolean>());exclude.addAll(authorizedNow);
+        var out=new ArrayList<ImpactPeakCollector.Sample>();
+        for(var c:records){
+            if(exclude.contains(c)||!Double.isFinite(c.rawImpactScalar()))continue;
+            var n=NativeEffectDirection.verify(pair,List.of(c),pre);
+            if(n.owners().size()!=2)continue;
+            var a=n.forOwner(pair.a().stableKey()).inward();var b=n.forOwner(pair.b().stableKey()).inward();
+            if(a==null||b==null)continue;
+            out.add(new ImpactPeakCollector.Sample(new DirectionalContactRegions.Direction(a,b),c.rawImpactScalar()));
+        }
+        return out;
+    }
+    /** Seals every Credit parked before {@code now} once, with F_event=max(F0,F1). */
+    private void sealDuePeaks(long now,String dimension,ForcePropagation.CrossOwnerContext crossOwner,Logger log){
+        for(var parked:peakCollector.due(now,dimension)){
+            var sealed=credit.withSealedPeak(parked.decision(),parked.peak());
+            var pair=parked.pair();
+            if(RogTrace.eventSlot(Stage.R06,"F_PEAK_SEALED"))RogTrace.detail(Stage.R06,"F_PEAK_SEALED","pair={}/{} episode={} F0={} laterSamples={} Fevent={} Q0={} Q={} crossOwnerGraph={}",
+                    pair.a().stableKey(),pair.b().stableKey(),sealed.episodeGeneration(),parked.firstPeak(),parked.laterSamples(),sealed.peakForce(),
+                    parked.decision().issuedQ(),sealed.issuedQ(),crossOwner==null?"NONE":"CURRENT");
+            try{parked.seal().seal(sealed,crossOwner);}
+            catch(RuntimeException unexpected){log.error("[PDD-F-PEAK] pair={}/{} episode={} status=SEAL_ABORTED",pair.a().stableKey(),pair.b().stableKey(),sealed.episodeGeneration(),unexpected);}
+        }
+    }
     private void invalidateOwner(String owner) {
         // Old owner-generation credits must never authorize a recycled body ID.
         contactHistory.invalidateOwner(owner);
@@ -1742,6 +1831,9 @@ public final class RealFixRuntimeBridge {
                 || pair.b().stableKey().equals(owner));
         credit.invalidateOwner(owner);
         regionLedger.invalidateOwner(owner);
+        // Waiting first-impact evidence of a retired owner can never be spent.
+        // A parked Credit re-checks owner generations itself before sealing.
+        impactScheduler.invalidateOwner(owner);
     }
     private record LivePlot(Box bounds,int runtimeId,FrameMath.Pose pose) { }
     private static boolean runtimeMatches(LivePlot plot,int runtimeId) {

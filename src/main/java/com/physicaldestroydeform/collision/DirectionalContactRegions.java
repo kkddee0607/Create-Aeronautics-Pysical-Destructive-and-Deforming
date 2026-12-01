@@ -80,6 +80,16 @@ final class DirectionalContactRegions {
         t.lastSeen=tick;if(fullPairArmed)t.phase=Phase.ARMED;return true;
     }
     boolean directionMatches(Track t,Direction d){return t.anchor.near(d,KEEP);}
+    /** Same owner-local region tolerance as an existing track (40°). Routing only, never authority. */
+    static boolean sameRegionDirection(Direction region,Direction observed){
+        return region!=null&&observed!=null&&region.near(observed,KEEP);
+    }
+    /** Read-only: does any existing region keep this direction? Never creates a track. */
+    boolean knownDirection(Direction d){
+        if(d==null)return false;
+        for(var t:tracks)if(t.anchor.near(d,KEEP))return true;
+        return false;
+    }
     boolean eligible(Track t,boolean independentPreGap,boolean fullPairArmed){
         if(t==null||t.ambiguousTick==t.lastSeen)return false;
         return t.pendingTick<0&&(fullPairArmed||t.phase==Phase.ARMED||

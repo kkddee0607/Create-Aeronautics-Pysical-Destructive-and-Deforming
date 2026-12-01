@@ -1,10 +1,18 @@
-# PDD 0.6.1-rootFix — Physical Destructive and Deforming
+# PDD 0.6.1-rootFix2 — Physical Destructive and Deforming
 
 Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10 · Aeronautics 1.3.2. 선택 호환: Copycats+ 3.0.11.
 
-[통합설계서 1.0.10](docs/PDD-1.0.10-Integrated-Design-Specification.md) · [originFix-buildFix 검증 보고](docs/verification/PDD-0.6.1-originFix-buildFix.md) · [originFix 구현 이력](docs/verification/PDD-0.6.1-originFix.md).
+[통합설계서 1.0.11](docs/PDD-1.0.11-Integrated-Design-Specification.md) · [1.0.10](docs/PDD-1.0.10-Integrated-Design-Specification.md) · [rootFix2 검증 보고](docs/verification/PDD-0.6.1-rootFix2.md).
 
-**현재 테스트 후보: 0.6.1-rootFix (부분 구현 / TEST-APPLY).** [변경 사항 및 미검증·미구현 항목](docs/verification/PDD-0.6.1-rootFix.md). 절단 전 Native 관측 및 회전·Lineage 전체 해결은 미완료.
+**현재 테스트 후보: 0.6.1-rootFix2 (IDS 1.0.11 IPC, TEST-APPLY).** [변경 사항·검증 결과·미구현 항목](docs/verification/PDD-0.6.1-rootFix2.md).
+- Native poll 100 record 포화가 더 이상 모든 Pair의 충돌 승인을 막지 않는다. 각 Pair가 실제로 받은 record를 기존 record별 증거로 독립 평가한다(접지 Plot과 다른 Plot의 충돌, 바닥 접촉 중 벽 충돌).
+- Plot당 서버 틱당 신규 충격 정밀 평가 5 Pair. 초과분은 최초 관측 증거 그대로 최대 3틱 대기 후 평가하거나 만료한다.
+- 승인된 충격은 다음 1 프레임의 같은 지역 F까지 모아 `max(F0,F1)`로 한 번 봉인한다(`-Dpdd.ipc.twoFramePeak=false`로 이전 동작 비교 가능).
+- 미구현: Pair별 Native 독립 관측(Sable Native 확장 필요), 회전 접점 속도 접근 증거, 짧은 substep 재충돌.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix2.jar` 단 하나. 기존 PDD JAR와 동시 설치 금지. 저장 형식 변경 없음(월드 백업 권장).
+
+
+**이전 테스트 후보: 0.6.1-rootFix (부분 구현 / TEST-APPLY).** [변경 사항 및 미검증·미구현 항목](docs/verification/PDD-0.6.1-rootFix.md). 절단 전 Native 관측 및 회전·Lineage 전체 해결은 미완료.
 
 **이전 GitHub Apply 검증용 테스트 후보: 0.6.1-nativeFix2 (부분 구현 / TEST-APPLY).** 포화 관측의 독립 지역 분리 검사 보존, 양측 지역 재무장 증거 연결, planar/bilateral gap 경로, 중복 Anchor 승인 출처 보존, 기존 F 교차 전달 후보 개선. IDS 1.0.10 유지. 절단 전 Native 채널, 정확한 회전/지역 경계 재설계, Q/Stress 정책 변경은 미완료. 실제 Gradle/JUnit/Actions/인게임 미검증. 설치 대상: `build/libs/physical-destroy-deform-0.6.1-nativeFix2.jar`. [검증 및 제한](docs/verification/PDD-0.6.1-nativeFix2.md).
 

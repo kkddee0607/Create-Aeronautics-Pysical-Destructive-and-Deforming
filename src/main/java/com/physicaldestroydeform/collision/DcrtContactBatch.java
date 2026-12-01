@@ -122,39 +122,77 @@ final class DcrtContactBatch {
     private static DcrtContactBatch incompleteResult(List<Contact> records){
         var result=new DcrtContactBatch(List.of(),false,0,records.size(),records.size(),peakOf(records));result.incompleteObservation=true;return result;
     }
-    static DcrtContactBatch select(MinecraftServer server,Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
-                                   long tick,long now,boolean complete,boolean cappedPositiveInput,boolean fullPairArmed,Settings settings,
-                                   DirectionalContactRegions history,Consumer<DirectionalContactRegions.Track> requestLocalGap){
-        boolean nativeCap=records.stream().anyMatch(Contact::capSaturated);
-        if(!complete||records.isEmpty()||records.size()>DirectionalContactRegions.MAX_WITNESSES||nativeCap){
-            if(RogTrace.periodic(Stage.R05,"DCRT_BUDGET"))RogTrace.detail(Stage.R05,"DCRT_BUDGET","records={} complete={} nativeCap={} reason=UNKNOWN_SOURCE_NO_DIRECT_GRANT",records.size(),complete,nativeCap);
-            if(cappedPositiveInput&&!records.isEmpty()&&records.size()<=DirectionalContactRegions.MAX_WITNESSES){
-                var samples=new ArrayList<DcrtSpatialFootprint.Sample>(records.size());
-                var proofs=new HashMap<NormalKey,NativeEffectDirection.Result>();
-                for(var c:records){
-                    var n=proofs.computeIfAbsent(NormalKey.of(c),k->NativeEffectDirection.verify(pair,List.of(c),pre));
-                    var sample=DcrtSpatialFootprint.Sample.of(pair,c);
-                    if(!SableConsumerTargets.sourceRecordValid(c)||n.owners().size()!=2||sample==null)return incomplete(history,now,records);
-                    samples.add(sample);
-                }
-                int requested=requestCappedGaps(history,now,samples,requestLocalGap);
-                if(RogTrace.periodic(Stage.R05,"CAP_REGIONAL_GAP_REQUEST"))RogTrace.detail(Stage.R05,"CAP_REGIONAL_GAP_REQUEST","records={} requested={} authority=NONE independentProof=REQUIRED",records.size(),requested);
-                return incompleteResult(records);
-            }
-            return incomplete(history,now,records);
-        }
-        var proofs=new HashMap<NormalKey,NativeEffectDirection.Result>();
-        var samples=new ArrayList<DcrtSpatialFootprint.Sample>(records.size());
-        var normals=new ArrayList<DirectionalContactRegions.Direction>(records.size());
+    /** IDS 1.0.11 IPC admission of the records one Pair actually received. */
+    enum Admission { ADMIT, NO_PAIR_EVIDENCE, EMPTY, TOO_MANY_WITNESSES }
+    /** Native poll saturation is deliberately NOT an input. It means omitted
+     * records are unknown; it is neither a veto for this Pair's returned
+     * records nor evidence about any other Pair, region or separation. */
+    static Admission admission(boolean pairEvidenceUsable,List<Contact> records){
+        if(!pairEvidenceUsable)return Admission.NO_PAIR_EVIDENCE;
+        if(records==null||records.isEmpty())return Admission.EMPTY;
+        if(records.size()>DirectionalContactRegions.MAX_WITNESSES)return Admission.TOO_MANY_WITNESSES;
+        return Admission.ADMIT;
+    }
+    /** Side-effect-free classification used before any shape audit is charged.
+     * A Pair's first observation, a new verified contact direction or a measured
+     * approach is a new-impact candidate; known non-approaching support is not.
+     * This only selects work. Authority still needs the full DCRT proof. */
+    static boolean newImpactCandidate(DirectionalContactRegions history,List<DirectionalContactRegions.Direction> directions,boolean anyApproaching){
+        if(history.tracks().isEmpty()||anyApproaching)return true;
+        for(var d:directions)if(d!=null&&!history.knownDirection(d))return true;
+        return false;
+    }
+    static boolean newImpactCandidate(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,long tick,DirectionalContactRegions history){
+        if(history.tracks().isEmpty())return true;
+        var proofs=new HashMap<NormalKey,NativeEffectDirection.Result>();var closing=new HashMap<NormalKey,Boolean>();
+        var directions=new ArrayList<DirectionalContactRegions.Direction>(records.size());boolean approaching=false;
         for(var c:records){
+            var key=NormalKey.of(c);
+            var n=proofs.computeIfAbsent(key,k->NativeEffectDirection.verify(pair,List.of(c),pre));
+            if(n.owners().size()!=2){directions.add(null);continue;}
+            directions.add(new DirectionalContactRegions.Direction(n.forOwner(pair.a().stableKey()).inward(),n.forOwner(pair.b().stableKey()).inward()));
+            approaching|=closing.computeIfAbsent(key,k->NativeApproachEvidence.regionApproach(NativeApproachEvidence.earliestClosing(pair,pre,n,tick)));
+        }
+        return newImpactCandidate(history,directions,approaching);
+    }
+    /** Owner-local directions of every approved region, for the two-frame peak window. */
+    List<DirectionalContactRegions.Direction> approvedDirections(Pair pair){
+        var out=new ArrayList<DirectionalContactRegions.Direction>(parts.size());
+        for(var part:parts){
+            var n=part.candidate.normal;if(n.owners().size()!=2)continue;
+            out.add(new DirectionalContactRegions.Direction(n.forOwner(pair.a().stableKey()).inward(),n.forOwner(pair.b().stableKey()).inward()));
+        }
+        return List.copyOf(out);
+    }
+    static DcrtContactBatch select(MinecraftServer server,Pair pair,List<Contact> input,List<CollisionFrame.Snapshot> pre,
+                                   long tick,long now,boolean pairEvidenceUsable,boolean fullPairArmed,Settings settings,
+                                   DirectionalContactRegions history,Consumer<DirectionalContactRegions.Track> requestLocalGap){
+        var admission=admission(pairEvidenceUsable,input);
+        boolean nativeCap=input!=null&&input.stream().anyMatch(Contact::capSaturated);
+        if(admission!=Admission.ADMIT){
+            if(RogTrace.periodic(Stage.R05,"DCRT_BUDGET"))RogTrace.detail(Stage.R05,"DCRT_BUDGET","records={} admission={} nativeCap={} reason=UNKNOWN_SOURCE_NO_DIRECT_GRANT",input==null?0:input.size(),admission,nativeCap);
+            return incomplete(history,now,input==null?List.of():input);
+        }
+        if(nativeCap&&RogTrace.periodic(Stage.R05,"IPC_CAPPED_PAIR_ADMITTED"))RogTrace.detail(Stage.R05,"IPC_CAPPED_PAIR_ADMITTED","records={} omittedRecords=UNKNOWN authority=RETURNED_RECORDS_ONLY coverageComplete=false",input.size());
+        var proofs=new HashMap<NormalKey,NativeEffectDirection.Result>();
+        var usable=new ArrayList<Contact>(input.size());
+        var samples=new ArrayList<DcrtSpatialFootprint.Sample>(input.size());
+        var normals=new ArrayList<DirectionalContactRegions.Direction>(input.size());
+        int invalidWitnesses=0;
+        for(var c:input){
             var n=proofs.computeIfAbsent(NormalKey.of(c),k->NativeEffectDirection.verify(pair,List.of(c),pre));
             var sample=DcrtSpatialFootprint.Sample.of(pair,c);
             if(n.owners().size()!=2||sample==null){
-                if(RogTrace.evidenceSlot(Stage.R05,"DCRT_INVALID_WITNESS"))RogTrace.detail(Stage.R05,"DCRT_INVALID_WITNESS","reason={} nativeRecords={}",sample==null?"OWNER_FRAME_INVALID":"NORMAL_UNVERIFIED",records.size());
-                return incomplete(history,now,records);
+                // IPC: one unverifiable record is excluded on its own. It is
+                // evidence neither of contact nor of separation for any region.
+                invalidWitnesses++;
+                if(RogTrace.evidenceSlot(Stage.R05,"DCRT_INVALID_WITNESS"))RogTrace.detail(Stage.R05,"DCRT_INVALID_WITNESS","reason={} nativeRecords={} policy=RECORD_EXCLUDED",sample==null?"OWNER_FRAME_INVALID":"NORMAL_UNVERIFIED",input.size());
+                continue;
             }
-            samples.add(sample);normals.add(new DirectionalContactRegions.Direction(n.forOwner(pair.a().stableKey()).inward(),n.forOwner(pair.b().stableKey()).inward()));
+            usable.add(c);samples.add(sample);normals.add(new DirectionalContactRegions.Direction(n.forOwner(pair.a().stableKey()).inward(),n.forOwner(pair.b().stableKey()).inward()));
         }
+        if(usable.isEmpty())return incomplete(history,now,input);
+        final List<Contact> records=List.copyOf(usable);
         var groups=DirectionalContactRegions.cluster(normals);
         if(groups.isEmpty())return incomplete(history,now,records);
         if(fullPairArmed)history.resetForFullPair();
@@ -162,7 +200,7 @@ final class DcrtContactBatch {
         var clusters=new ArrayList<Cluster>();
         var used=new HashMap<DirectionalContactRegions.Track,Route>();
         var spatialWork=new DcrtSpatialFootprint.Work();
-        boolean anyUnknown=false;
+        boolean anyUnknown=invalidWitnesses>0;
         // Direction is a routing key, not authority. Match original witnesses
         // against all compatible old surfaces before inspecting a new target.
         for(var indices:groups){
@@ -339,7 +377,12 @@ final class DcrtContactBatch {
             }
         }
         if(spatialWork.exhausted())return incomplete(history,now,records);
-        if(accepted.stream().flatMap(p->p.candidate.tracks.stream()).anyMatch(t->t.ambiguousTick==now))return incomplete(history,now,records);
+        // IPC: an ambiguous region withholds only itself (its tracks are already
+        // UNKNOWN). Independently proved regions of the same Pair stay eligible.
+        if(accepted.removeIf(p->p.candidate.tracks.stream().anyMatch(t->t.ambiguousTick==now))){
+            anyUnknown=true;admitted.clear();for(var p:accepted)admitted.addAll(p.candidate.records);
+            if(RogTrace.periodic(Stage.R05,"DCRT_AMBIGUOUS_REGION_WITHHELD"))RogTrace.detail(Stage.R05,"DCRT_AMBIGUOUS_REGION_WITHHELD","remainingRegions={} policy=REGION_ONLY",accepted.size());
+        }
         requestUnobservedGaps(history,now,requestLocalGap);
         int excluded=0;double excludedPeak=0;for(var c:records)if(!admitted.contains(c)){excluded++;excludedPeak=Math.max(excludedPeak,c.rawImpactScalar());}
         if(!accepted.isEmpty()&&RogTrace.eventSlot(Stage.R05,"DCRT_EXCLUDED_SUPPORT"))RogTrace.detail(Stage.R05,"DCRT_EXCLUDED_SUPPORT","observedRegions={} approvedRegions={} excludedRecords={} excludedPeak={} unknown={}",groups.size(),accepted.size(),excluded,excludedPeak,anyUnknown);
@@ -351,28 +394,6 @@ final class DcrtContactBatch {
                                       Consumer<DirectionalContactRegions.Track> request){
         for(var track:history.tracks())if(track.lastSeen!=now&&track.ambiguousTick!=now&&track.pendingTick<0)
             request.accept(track);
-    }
-    /** Capped positive records cannot grant or prove absence. They may only
-     * exclude clearly unrelated old regions from immediate UNKNOWN invalidation,
-     * for an independently proved endpoint gap in the same processing tick. */
-    static int requestCappedGaps(DirectionalContactRegions history,long now,
-                                   List<DcrtSpatialFootprint.Sample> samples,Consumer<DirectionalContactRegions.Track> request){
-        var pending=new LinkedHashSet<DirectionalContactRegions.Track>();
-        var work=new DcrtSpatialFootprint.Work();
-        if(!samples.isEmpty()&&samples.stream().allMatch(Objects::nonNull)){
-            for(var track:history.tracks()){
-                if(track.lastSeen>=now||track.ambiguousTick==now||track.pendingTick>=0||track.surface==null
-                        ||!track.surface.valid()||track.surface.pairs().isEmpty())continue;
-                boolean unrelated=true;
-                for(var sample:samples){
-                    if(work.relation(track.surface,track.probe,sample)!=DcrtSpatialFootprint.Relation.DISJOINT){unrelated=false;break;}
-                }
-                if(work.exhausted()){pending.clear();break;}
-                if(unrelated)pending.add(track);
-            }
-        }
-        history.incompleteExcept(now,pending);
-        pending.forEach(request);return pending.size();
     }
     private static boolean recentRegionalGap(DirectionalContactRegions.Track track,long now){
         return track.phase==DirectionalContactRegions.Phase.ARMED&&track.pendingTick<0&&track.ambiguousTick!=now

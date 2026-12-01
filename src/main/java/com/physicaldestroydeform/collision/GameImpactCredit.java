@@ -15,7 +15,7 @@ import java.util.Objects;
  * No Minecraft/Sable mutable object crosses this boundary.</p>
  */
 public final class GameImpactCredit {
-    public static final String POLICY_REVISION = "PDD-IDS-1.0.10/0.6.1-duoDCRTFix-REGION-AUTHORIZATION";
+    public static final String POLICY_REVISION = "PDD-IDS-1.0.11/0.6.1-rootFix2-IPC-REGION-AUTHORIZATION";
     // User's 100^3 blocks * 4 mass-units/block * 10 m/s. This is a
     // GAME F index (mass * speed); without stopping time it is NOT Newtons.
     public static final double MAX_GAME_F = 100d * 100d * 100d * 4d * 10d;
@@ -362,6 +362,25 @@ public final class GameImpactCredit {
         if(q<1)return decision(s,Reason.BELOW_THRESHOLD,frame,0);
         s.episodeGeneration=newEpisodeGeneration();s.authorizationTick=frame.tick();s.episode++;
         return decision(s,Reason.APPROVED,frame,q);
+    }
+
+    /** IDS 1.0.11 two-frame peak: the same, still unsealed Credit with its event
+     * peak raised to {@code max(F0,F1)} (saturated at MAX_GAME_F). Q is recomputed
+     * from the profile; the verified/unverified side structure is preserved.
+     * Identity, episode and generation are unchanged. Never lowers a peak and
+     * never applies to a non-credited decision. The ledger seals the result once. */
+    Decision withSealedPeak(Decision issued,double laterPeak) {
+        Objects.requireNonNull(issued);
+        if(!issued.credited()||!Double.isFinite(laterPeak)&&laterPeak!=Double.POSITIVE_INFINITY)return issued;
+        double peak=Math.min(MAX_GAME_F,Math.max(issued.peakForce(),Math.max(0,laterPeak)));
+        if(peak<=issued.peakForce())return issued;
+        double q=Math.max(issued.issuedQ(),config.candidate(peak));
+        var old=issued.allocation();
+        double a=old.sideA()>0?q*0.5:0;
+        double b=old.sideB()>0?q*0.5:0;
+        return new Decision(issued.phase(),issued.reason(),peak,q,new Allocation(a,b,q-a-b),
+                issued.episode(),issued.episodeGeneration(),issued.authorizationTick(),
+                issued.tick(),issued.policyRevision());
     }
 
     /** A proposed Credit is provisional until the region/F-plan ledger seals it.

@@ -8,7 +8,7 @@ java=list((root/'src/main/java').rglob('*.java'))+list((root/'src/test/java').rg
 removed=re.compile(r'\b(?:pendingPatchTargets|needsFallback|pairVerifiedSurfaces|uniformPatchAxis|patchFrames)\b')
 errors=[f'{p.relative_to(root)}: obsolete unilateral path' for p in java if removed.search(p.read_text())]
 bridge=(main/'RealFixRuntimeBridge.java').read_text()
-for term in ('DcrtContactBatch.select(', 'credit.stepRegional(frame)', 'selection.forces()', 'selection.expand(pair)', 'selection.seedDirections()', 'regionLedger.issueContactSeeds(', 'damageRegions.reservedA()', 'damageRegions.reservedB()', 'OwnerResolver.matchesSnapshot('):
+for term in ('DcrtContactBatch.select(', 'credit.stepRegional(frame)', 'selection.forces()', 'selection.expand(pair)', 'selection.seedContacts()', 'regionLedger.issueContactSeeds(', 'damageRegions.reservedA()', 'damageRegions.reservedB()', 'OwnerResolver.matchesSnapshot('):
     if term not in bridge:errors.append(f'missing live direct-seed wiring: {term}')
 if bridge.find('var damageRegions=')>bridge.find('regionLedger.issueContactSeeds('):errors.append('expansion must precede sealing')
 dcrt=(main/'DcrtContactBatch.java').read_text()
@@ -51,5 +51,12 @@ for term in ('authorizedComponent(', 'EXACT_HELPER_UNLINKED'):
     if term not in surface:errors.append(f'missing exact helper fence: {term}')
 for term in ('PATCH_TRIAL_TRIPLE', 'PATCH_TRIAL_LEAVE_ONE_OUT'):
     if term not in patch:errors.append(f'missing fair patch model work: {term}')
+# rootFix2 / IDS 1.0.11 IPC: per-Pair admission, Plot budget, two-frame peak.
+for term in ('quality.pairEvidenceUsable()', 'impactScheduler.tryAcquire(', 'impactScheduler.take(', 'impactScheduler.defer(', 'peakCollector.park(', 'peakCollector.observe(', 'sealDuePeaks(', 'credit.withSealedPeak('):
+    if term not in bridge:errors.append(f'missing rootFix2 IPC wiring: {term}')
+for term in ('admission(pairEvidenceUsable,input)', 'newImpactCandidate(', 'approvedDirections('):
+    if term not in dcrt:errors.append(f'missing rootFix2 DCRT admission: {term}')
+for term in ('requestCappedGaps', 'cappedPositiveInput', '||nativeCap)'):
+    if term in bridge or term in dcrt:errors.append(f'retired poll-wide cap veto: {term}')
 if errors:raise SystemExit('\n'.join(errors))
-print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger and stress repair wiring present')
+print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair and rootFix2 IPC wiring present')
