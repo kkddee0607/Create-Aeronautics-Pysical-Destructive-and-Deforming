@@ -587,10 +587,12 @@ public final class RealFixRuntimeBridge {
                 boolean sourceComplete=quality.complete();
                 long r2Start=LogSelection.enabled(LogSelection.Channel.PERF)?System.nanoTime():0;
                 final DcrtContactBatch selection;
+                int gapRequestStart=gapRequests.size();
                 try {
-                    selection=DcrtContactBatch.select(server,pair,massSafe.contacts(),pre,stamp.tick,now,sourceComplete,fullPairArmed,credit.settings(),t.regionHistory,
+                    selection=DcrtContactBatch.select(server,pair,massSafe.contacts(),pre,stamp.tick,now,sourceComplete,quality==NativeObservationQuality.NATIVE_POLL_CAP&&massSafe.maskedFrames()==0,fullPairArmed,credit.settings(),t.regionHistory,
                             track->gapRequests.add(new GapRequest(pair,track)));
                 }catch(RuntimeException invalid){
+                    gapRequests.subList(gapRequestStart,gapRequests.size()).clear();
                     observeUnknown(pair,t,now,true);
                     contacted.add(pair);contactHistory.invalidatePair(pair);zero++;
                     if(logCounts[0]++<MAX_LOG_PER_TICK)log.warn("[PDD-DCRT] region audit failed pair={} reason={} Q=0",pair,invalid.getClass().getSimpleName());
@@ -752,14 +754,19 @@ public final class RealFixRuntimeBridge {
                     if(!probe.status().startsWith("PROVISIONAL_ONLY"))
                         logVerfR4(log,t,now,stamp.tick,pair,probe,records.size(),before,remainingR4Checks[0],sweptA);
                 }
+                // An old unspent authorization is not a direct candidate in
+                // this capture. Current direct candidates remain excluded and
+                // VerifiedContactGraph must independently prove compression.
                 boolean transportCandidate=eligibleSecondary(quality,massSafe.maskedFrames()==0,
-                        auditEligible||gapBefore.hasUnspentAuthorization(),previousSeparated||armedFromGap);
+                        auditEligible,previousSeparated||armedFromGap);
                 if(transportCandidate)secondary.put(pair,massSafe.contacts());
                 if(RogTrace.periodic(Stage.R05,"TRANSPORT_CANDIDATE_SUMMARY"))RogTrace.detail(Stage.R05,"TRANSPORT_CANDIDATE_SUMMARY",
                         "quality={} positiveRecords={} directCandidate={} separated={} candidate={} previousPhase={} authority=GRAPH_AUDIT_ONLY",
                         quality,massSafe.contacts().size(),auditEligible,previousSeparated||armedFromGap,transportCandidate,phaseBefore);
                 if(incomplete) {
-                    observeUnknown(pair,t,now,true);
+                    // Selection already resolved regional UNKNOWNs and any capped
+                    // independent gap requests. Do not erase their streak a second time.
+                    observeUnknown(pair,t,now,true,!selection.incompleteObservation());
                     var unknownQuality=sourceComplete?NativeObservationQuality.REGION_UNKNOWN:quality;
                     if(RogTrace.stageEnabled(Stage.R05)){
                         var state=new ObservationLogState(unknownQuality,phaseBefore);
@@ -2019,7 +2026,10 @@ public final class RealFixRuntimeBridge {
         }catch(RuntimeException|LinkageError ignored){/* sealed credit must survive diagnostic failure */}
     }
     private void observeUnknown(Pair pair,Tracked track,long now,boolean observedNative){
-        track.regionHistory.incomplete(now);
+        observeUnknown(pair,track,now,observedNative,true);
+    }
+    private void observeUnknown(Pair pair,Tracked track,long now,boolean observedNative,boolean invalidateRegions){
+        if(invalidateRegions)track.regionHistory.incomplete(now);
         if(observedNative)track.lastSeen=now;
         track.lastUnknownTick=now;track.lastProcessed=now;
         // UNKNOWN still revokes old authority. It is not a synthetic contact.
@@ -2030,8 +2040,14 @@ public final class RealFixRuntimeBridge {
                                           Map<String,Map<String,LivePlot>> bounds,int[] budget){
         if(currentGeneration(pair.dimension(),pair.a().stableKey())!=pair.a().generation()
                 ||currentGeneration(pair.dimension(),pair.b().stableKey())!=pair.b().generation())return false;
-        var f=track.footprint;
-        if(f==null){
+        return regionalGap(()->planarRegionGap(server,pair,track.footprint,bounds,budget),
+                ()->bilateralRegionGap(server,pair,track,bounds,budget));
+    }
+    static boolean regionalGap(java.util.function.BooleanSupplier planar,java.util.function.BooleanSupplier bilateral){
+        return planar.getAsBoolean()||bilateral.getAsBoolean();
+    }
+    private boolean bilateralRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.Track track,
+                                       Map<String,Map<String,LivePlot>> bounds,int[] budget){
             if(track.surface==null||track.probe==null||track.probe.uniform()==null||budget[0]<=0)return false;
             var live=bounds.getOrDefault(pair.dimension(),Map.of());
             var pa=pair.a().stableKey().startsWith("WORLD:")?DcrtLocalGap.WORLD:live.containsKey(pair.a().stableKey())?live.get(pair.a().stableKey()).pose():null;
@@ -2050,7 +2066,10 @@ public final class RealFixRuntimeBridge {
                 if(selected)RogTrace.detail(Stage.R05,reason,"pair={} region={} result={} remainingBudget={} priorGapSamples={} authority=GEOMETRIC_ENDPOINT_ONLY",pair,track.id,result,budget[0],track.gaps);
             }
             return result==DcrtLocalGap.Result.PROVED;
-        }
+    }
+    private boolean planarRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.WorldFootprint f,
+                                    Map<String,Map<String,LivePlot>> bounds,int[] budget){
+        if(f==null)return false;
         String other=f.owner().equals(pair.a().stableKey())?pair.b().stableKey():pair.a().stableKey();
         var plot=bounds.getOrDefault(pair.dimension(),Map.of()).get(other);
         if(plot==null||!DcrtContactBatch.positiveWorldGap(f,plot.bounds())||budget[0]<f.targets().size())return false;

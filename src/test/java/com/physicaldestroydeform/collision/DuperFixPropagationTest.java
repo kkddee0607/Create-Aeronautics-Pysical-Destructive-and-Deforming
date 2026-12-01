@@ -140,4 +140,14 @@ class DuperFixPropagationTest {
         assertEquals(0,r.shares().size());
         assertEquals(0.9,r.audit().thresholdDiscardF(),1e-12);
     }
+    @Test void fullyAssignedForceCanStillBeWithheldByTheFinalQFloor(){
+        for(double f:new double[]{11.999,12.0,12.001}){
+            var r=plan(Set.of("0,0,0"),f,new FrameMath.Vec(1,0,0),new ArrayList<>());
+            balanced(r);assertEquals(f,r.assignedF(),1e-9);assertEquals(0,r.audit().thresholdDiscardF(),0);
+            double q=.1*(f-2);assertEquals(q,r.candidateQ(),1e-9);
+            assertEquals(f<12?0:q,r.finalQ(),1e-9);
+            assertEquals(f<12?q:0,r.audit().thresholdDiscardQ(),1e-9);
+        }
+    }
+
 }

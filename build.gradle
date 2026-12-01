@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-nativeFix'
+version = '0.6.1-nativeFix2'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-nativeFix'
+            'PDD-Revision': '0.6.1-nativeFix2'
         ])
     }
 }
@@ -90,7 +90,7 @@ jar {
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
             ['collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
-             'collision.AstraFixContactPatchTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
+             'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
                 includeTestsMatching "com.physicaldestroydeform.${it}"
@@ -113,4 +113,11 @@ tasks.register('nativeFixCheck') {
     group = 'verification'
     description = 'NativeFix full regression and focused diagnostic JVMs'
     dependsOn tasks.named('duoDcrtFix2Check')
+}
+
+// NativeFix2 extends the existing full and focused regression gate.
+tasks.register('nativeFix2Check') {
+    group = 'verification'
+    description = 'NativeFix2 full regression and focused diagnostics ON/OFF checks'
+    dependsOn tasks.named('nativeFixCheck')
 }

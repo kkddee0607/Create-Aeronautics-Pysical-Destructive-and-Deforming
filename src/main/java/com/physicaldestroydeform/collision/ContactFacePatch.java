@@ -311,7 +311,16 @@ final class ContactFacePatch {
             }
         }
         if(conflict)work.failure("PATCH_PARTIAL_CONFLICTING_MODELS");
-        return conflict?null:best;
+        if(conflict||best==null)return null;
+        // Vote only once per independently located A/B anchor. Retain every
+        // original agreeing source for component authority and source-specific
+        // reservation accounting. A geometry-only duplicate cannot hide an
+        // authorized source at the same location.
+        var agreeing=new HashSet<Point>();
+        for(var a:best.anchors()){work.charge();agreeing.add(a.a());}
+        var original=new ArrayList<Anchor>();
+        for(var a:anchors){work.charge();if(agreeing.contains(a.a()))original.add(a);}
+        return new Consensus(best.chart(),List.copyOf(original));
     }
     private static List<BlockPos> positions(int ax,int sign,double plane,List<Point> polygon,Work work){
         if(polygon.size()<3)return List.of();

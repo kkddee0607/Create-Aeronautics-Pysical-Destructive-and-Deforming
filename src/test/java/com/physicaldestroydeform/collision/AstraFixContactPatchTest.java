@@ -162,4 +162,21 @@ class AstraFixContactPatchTest {
         int triple=r.outcomes().getOrDefault("PATCH_TRIAL_TRIPLE",0);
         assertTrue(leave>0&&triple>0);assertTrue(leave+triple<=64);
     }
+    @Test void partialConsensusRetainsAuthorizedDuplicateWithoutCountingItTwice(){
+        var records=new ArrayList<>(corners(5));records.add(witness(2.1,2.1,3.1,2.1,1,3000));
+        var c=records.getFirst();
+        // Different raw normal, same audited chart and local anchor. The original
+        // geometry-only source must not erase the independent authorized source.
+        var duplicate=new Contact(c.idA(),c.idB(),c.rawImpactScalar(),0,.999,0,0,-.999,0,
+                c.contactAX(),c.contactAY(),c.contactAZ(),c.contactBX(),c.contactBY(),c.contactBZ(),
+                c.dimension(),c.serverTick(),c.frameA(),c.frameB(),c.capSaturated(),c.runtimeStamp(),c.pollId());
+        assertNotEquals(c,duplicate);records.add(duplicate);
+        var witnesses=records.stream().map(r->new ContactFacePatch.Witness(r,BilateralContactSurface.patchFrame(PAIR,r,5),1)).toList();
+        var model=ContactFacePatch.reconstruct(witnesses,surface(5,5,false,false),32768,Set.of(duplicate));
+        assertEquals(25,model.pairs().size(),model.outcomes().toString());
+        assertTrue(model.coveredA().containsKey(duplicate));assertFalse(model.coveredA().containsKey(records.get(4)));
+        Collections.reverse(records);
+        var reversed=ContactFacePatch.reconstruct(records.stream().map(r->new ContactFacePatch.Witness(r,BilateralContactSurface.patchFrame(PAIR,r,5),1)).toList(),surface(5,5,false,false),32768,Set.of(duplicate));
+        assertEquals(new HashSet<>(model.pairs()),new HashSet<>(reversed.pairs()));
+    }
 }

@@ -76,4 +76,55 @@ class DuoDcrtFixTest {
         assertTrue(DcrtContactBatch.positiveCandidateGap(1.1,1));assertFalse(DcrtContactBatch.positiveCandidateGap(1+1.0/32,1));
         assertFalse(DcrtContactBatch.positiveCandidateGap(Double.NaN,0));assertFalse(DcrtContactBatch.positiveCandidateGap(Double.MAX_VALUE,-Double.MAX_VALUE));
     }
+    @Test void cappedIndependentRegionKeepsOnlyAnActuallyProvedGapStreak(){
+        var h=new DirectionalContactRegions();var old=h.newTrack(DIR,1,false);h.contact(old,true);
+        old.surface=SURFACE;
+        var p=pose(0,0,0);var q=pose(1,0,0);
+        var sample=new DcrtSpatialFootprint.Sample(new Vec(1,.5,.5),new Vec(0,.5,.5),p,q);
+        old.probe=DcrtSpatialFootprint.Probe.of(List.of(sample));
+        var support=h.newTrack(DIR,1,false);h.contact(support,true);
+        var pos=new BlockPos(0,5,0);
+        var a=DcrtSpatialFootprint.Face.of(new Target(A.ownerKey(),"0,5,0","stone"),pos,CUBE,0,-1);
+        var b=DcrtSpatialFootprint.Face.of(new Target(B.ownerKey(),"0,5,0","stone"),pos,CUBE,0,1);
+        support.surface=new DcrtSpatialFootprint.Surface(List.of(a),List.of(b),List.of(new DcrtSpatialFootprint.FacePair(a,b)));
+        var unrelated=new DcrtSpatialFootprint.Sample(new Vec(1,5.5,.5),new Vec(0,5.5,.5),p,q);
+        support.probe=DcrtSpatialFootprint.Probe.of(List.of(unrelated));
+        var requests=new java.util.ArrayList<DirectionalContactRegions.Track>();
+        // This is a request for fresh bilateral geometry, not a separation or grant.
+        DcrtContactBatch.requestCappedGaps(h,2,List.of(unrelated),requests::add);
+        assertEquals(List.of(old),requests);assertTrue(old.consumed);assertEquals(DirectionalContactRegions.Phase.ACTIVE_SPENT,old.phase);
+        assertEquals(DirectionalContactRegions.Phase.UNKNOWN,support.phase);
+        assertEquals(DcrtLocalGap.Result.PROVED,prove(1.3));
+        h.separated(old,2);h.noteObservationIncomplete(support,2);
+        requests.clear();DcrtContactBatch.requestCappedGaps(h,3,List.of(unrelated),requests::add);
+        assertTrue(requests.contains(old));assertEquals(1,old.gaps);
+        h.separated(old,3);assertEquals(DirectionalContactRegions.Phase.ARMED,old.phase);
+        h.noteObservationIncomplete(support,3);assertEquals(DirectionalContactRegions.Phase.UNKNOWN,support.phase);
+        requests.clear();DcrtContactBatch.requestCappedGaps(h,4,List.of(sample,unrelated),requests::add);
+        assertTrue(requests.isEmpty());assertEquals(DirectionalContactRegions.Phase.UNKNOWN,old.phase);assertTrue(old.consumed);
+    }
+    @Test void invalidCappedSampleCannotPreservePriorRegionalGap(){
+        var h=new DirectionalContactRegions();var t=h.newTrack(DIR,1,false);h.contact(t,true);t.surface=SURFACE;
+        h.separated(t,2);
+        DcrtContactBatch.requestCappedGaps(h,3,List.of(),v->fail("missing samples"));
+        assertEquals(0,t.gaps);assertEquals(DirectionalContactRegions.Phase.UNKNOWN,t.phase);assertTrue(t.consumed);
+    }
+    @Test void recentBilateralRearmCanBeUsedOnlyByTheSamePairedWitness(){
+        var h=new DirectionalContactRegions();var t=h.newTrack(DIR,1,false);h.contact(t,true);t.surface=SURFACE;
+        var p=pose(0,0,0);var same=new DcrtSpatialFootprint.Sample(new Vec(1,.5,.5),new Vec(0,.5,.5),p,p);
+        var different=new DcrtSpatialFootprint.Sample(new Vec(1,.5,.5),new Vec(0,5,.5),p,p);
+        h.separated(t,2);assertFalse(DcrtContactBatch.rearmedWitness(t,3,same));
+        h.separated(t,3);assertTrue(h.touch(t,4,false));
+        assertTrue(DcrtContactBatch.rearmedWitness(t,4,same));
+        assertFalse(DcrtContactBatch.rearmedWitness(t,4,different));
+        assertFalse(DcrtContactBatch.rearmedWitness(t,5,same));
+        t.ambiguousTick=4;assertFalse(DcrtContactBatch.rearmedWitness(t,4,same));
+    }
+    @Test void regionalFallbackStillRejectsUnknownAndUnchangedContact(){
+        int[] calls={0,0};
+        assertTrue(RealFixRuntimeBridge.regionalGap(()->{calls[0]++;return false;},()->{calls[1]++;return prove(1.3)==DcrtLocalGap.Result.PROVED;}));
+        assertArrayEquals(new int[]{1,1},calls);
+        assertFalse(RealFixRuntimeBridge.regionalGap(()->false,()->prove(1)==DcrtLocalGap.Result.PROVED));
+        assertTrue(RealFixRuntimeBridge.regionalGap(()->true,()->{fail("unneeded bilateral proof");return false;}));
+    }
 }

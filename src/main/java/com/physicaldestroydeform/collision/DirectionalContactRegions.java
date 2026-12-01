@@ -126,7 +126,12 @@ final class DirectionalContactRegions {
         if(t!=null&&t.lastGap==tick&&(t.phase==Phase.COOLING||t.phase==Phase.ARMED))return;
         unknown(t,tick);
     }
-    void incomplete(long tick){for(var t:tracks){
+    void incomplete(long tick){incompleteExcept(tick,Set.of());}
+    /** Only tracks scheduled for a fresh, independent same-tick gap check are
+     * exempt. The caller must resolve each request, including budget failure.
+     * This does not make missing observations complete or authorize any F. */
+    void incompleteExcept(long tick,Set<Track> pendingGap){for(var t:tracks){
+        if(pendingGap.contains(t))continue;
         // A transport failure cannot spend a credit. Retain only the possibility
         // of a new, independently proved approach for an unspent region.
         boolean retry=!t.consumed&&t.pendingTick<0&&(t.retry||t.phase==Phase.ARMED);
