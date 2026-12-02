@@ -1,4 +1,24 @@
-# PDD 0.6.1-rootFix3 — Physical Destructive and Deforming
+# PDD 0.6.1-rootFix3-fix2 — Physical Destructive and Deforming
+
+**현재 테스트 후보: `0.6.1-rootFix3-fix2`.** 첨부된 Claude rootFix3-fix 소스를 기준으로 도착 거리 계산과 만료 PRE 정리를 보완한 전체 소스 배포본입니다. 실제 Gradle/JUnit 및 인게임 검증은 미실행입니다. [변경·검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix2.md).
+- 첫 접촉 직후 감속된 속도를 도착 거리 예측에 섞지 않으며, 이후 solver/EFFECT 상태를 새 충돌의 접근 거리로 중복 사용하지 않습니다.
+- runtime stamp가 불명확한 PRE도 확인된 서버 틱 기준으로 보존 기한이 지나면 정리합니다.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix2.jar` 단 하나. 기존 설치 JAR 동시 사용 금지.
+
+
+Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10 · Aeronautics 1.3.2. 선택 호환: Copycats+ 3.0.11.
+
+[통합설계서 1.0.12 (§R3F 보완 포함)](docs/PDD-1.0.12-Integrated-Design-Specification.md) · [rootFix3-fix 검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix.md) · [rootFix3 인계](docs/verification/PDD-0.6.1-rootFix3.md).
+
+**이전 테스트 후보: 0.6.1-rootFix3-fix — 최신 main rootFix3 위에 결함 수정·누락 기능을 추가한 TEST-APPLY 후보.** 기본 SHADOW(실제 승인은 기존 알고리즘)이며 신규 연속 PRE 증명은 비교 기록만 남긴다.
+- 고친 결함: 빠른 충돌에서 충격이 이미 해소된 마지막 PRE로 접근 속도를 재서 실제 신규 충격(F≈26,000, closing 20.16, PRE gap −0.077)을 거절하던 문제, 직전 틱에 이미 시작된 접촉(포화로 기록 누락)을 늦게 신규 충격으로 승인할 수 있던 문제, 아무 곳의 블록 변화 하나로 모든 PRE 이력이 무효가 되던 전역 형상 revision, EXPERIMENTAL이 기존 Region 재무장·법선·0.15 게이트를 우회하던 문제, 보정 전 SHADOW가 항상 `NEW_UNCERTAIN`만 내던 문제, 정지 접촉 Pair가 독립 예산을 먼저 써서 실제 충돌을 굶기던 문제.
+- 추가: 비교 원장(`[PDD-ROOTFIX3-LEDGER]`), 보정용 분포(`[PDD-ROOTFIX3-DIST]`), 속도×dt·각속도 좌표계 판별 진단, 정지 접촉 표본, 분리 문턱 사다리, `/pdd mark <이름>` 시험 구간 마커, `NO_SHAPE_AUDIT` 실제 원인·`ROUTE_AMBIGUOUS` 상세·법선 시간 정합 진단.
+- 권장 JVM 인수(1차 SHADOW): `-Dpdd.rootfix3.mode=SHADOW -Dpdd.logs=native,contact,force,damage,commit,perf -Dpdd.diagnostics.mode=DEBUG -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072`
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix.jar` 단 하나. 저장 형식 변경 없음.
+
+
+**이전 후보: 0.6.1-rootFix3** (최신 main `339c268`, 연속 PRE 증명 최초 도입). 아래는 당시 설명이다.
+
 
 Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10 · Aeronautics 1.3.2. 선택 호환: Copycats+ 3.0.11.
 

@@ -392,6 +392,9 @@ public final class RealFixRuntimeBridge {
     /** Frozen settings: a JVM property change mid-session does not switch mode. */
     public String rootFix3Status(){return rootFix3.modeStatus();}
     public String rootFix3Summary(){return rootFix3.summary();}
+    /** rootFix3-fix: complete session ledger/distributions (STOP) and operator marker. */
+    public void rootFix3Report(String phase){try{rootFix3.report(phase);}catch(RuntimeException ignored){}}
+    public void rootFix3Mark(String label,long serverTick){rootFix3.mark(label,serverTick);}
     private String calibrationIdentity() {
         // Name-based UUID is a stable, bounded checkpoint namespace, not a security checksum.
         var material=MaterialRegistry.snapshot();
@@ -399,7 +402,9 @@ public final class RealFixRuntimeBridge {
                 DamageModel.ALGORITHM_REVISION+"|"+damageSettings+"|"+
                 ContactCreditLedger.ALGORITHM_REVISION+"|F-FIRST-0.4.0finalFix|"+
                 material.algorithmRevision()+"|"+material.definitions().hashCode()+"|"+
-                material.stateSpecific().hashCode();
+                material.stateSpecific().hashCode()+
+                // An EXPERIMENTAL authority gets its own preview namespace (no state mixing).
+                (rootFix3.mode()==RootFix3Mode.EXPERIMENTAL?"|ROOTFIX3-EXPERIMENTAL|"+rootFix3Settings:"");
         return UUID.nameUUIDFromBytes(policy.getBytes(StandardCharsets.UTF_8)).toString();
     }
     private Path previewPath(MinecraftServer server) {
@@ -627,17 +632,6 @@ public final class RealFixRuntimeBridge {
                     if(RogTrace.eventSlot(Stage.R05,"PENDING_RESUMED"))RogTrace.detail(Stage.R05,"PENDING_RESUMED","pair={}/{} originTick={} nativeTick={} records={} quality={} ageTicks={}",
                             pair.a().stableKey(),pair.b().stableKey(),resumed.originTick(),resumed.nativeTick(),resumed.records().size(),resumed.quality(),now-resumed.originTick());
                 }
-                RootFix3Evaluator.Report newProof=null;
-                if(rootFix3.mode()!=RootFix3Mode.LEGACY){
-                    try {newProof=rootFix3.evaluate(server,pair,evidence,evidenceTick,sourceComplete,!complete,
-                                rootFix3LifecycleStable(pair,evidenceTick));}
-                    catch(RuntimeException unexpected){
-                        // An independent comparison failure may NEVER change SHADOW authority.
-                        newProof=RootFix3Evaluator.Report.uncertain("EVALUATOR_EXCEPTION_"+unexpected.getClass().getSimpleName(),
-                                RootFix3Continuity.Verdict.UNCERTAIN);
-                    }
-                    if(rootFix3.mode()==RootFix3Mode.SHADOW)rootFix3.finish(newProof,evidenceTick,newProof.approved());
-                }
                 if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&!rootFix3Settings.experimentalReady()){
                     contacted.add(pair);zero++;
                     observeUnknown(pair,t,now,true,true,"ROOTFIX3_UNVERIFIED_"+rootFix3Settings.unmet());
@@ -645,12 +639,31 @@ public final class RealFixRuntimeBridge {
                             "pair={} cause={} grant=DENIED",pair,rootFix3Settings.unmet());
                     continue;
                 }
+                // rootFix3-fix: the legacy new-impact classification (pure, no budget) decides both the
+                // Plot slot request (unchanged legacy semantics) and who may spend the independent
+                // rootFix3 budget; known support/sliding only feeds the bounded REST sampler.
+                final boolean isNewCandidate=sourceComplete&&(resumed!=null||DcrtContactBatch.newImpactCandidate(pair,evidence,evidencePre,evidenceTick,t.regionHistory));
+                // Plot slot first (legacy semantics): a deferred Pair is evaluated once, later,
+                // with its ORIGINAL evidence - never twice by the independent proof.
+                boolean deferPair=isNewCandidate&&!impactScheduler.tryAcquire(pair);
+                RootFix3Evaluator.Report newProof=null;
+                if(!deferPair&&rootFix3.mode()!=RootFix3Mode.LEGACY){
+                    try {newProof=rootFix3.evaluate(server,pair,evidence,evidenceTick,sourceComplete,!complete,
+                                rootFix3LifecycleStable(pair,evidenceTick),isNewCandidate);}
+                    catch(RuntimeException unexpected){
+                        // An independent comparison failure may NEVER change SHADOW authority.
+                        newProof=RootFix3Evaluator.Report.uncertain("EVALUATOR_EXCEPTION_"+unexpected.getClass().getSimpleName(),
+                                RootFix3Continuity.Verdict.UNCERTAIN);
+                    }
+                    if(rootFix3.mode()==RootFix3Mode.SHADOW)rootFix3.finish(newProof,evidenceTick,newProof.approved());
+                    // EXPERIMENTAL: a candidate whose independent proof ran out of budget keeps its ORIGINAL
+                    // evidence in the existing bounded pending queue instead of being lost or approved
+                    // (its slot is spent, as for any failed precise evaluation).
+                    if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&isNewCandidate&&resumed==null
+                            &&newProof.verdict()==RootFix3Continuity.Verdict.BUDGET_EXHAUSTED)deferPair=true;
+                }
                 final RootFix3Evaluator.Report proofForSelection=newProof;
-                boolean isNewCandidate=rootFix3.mode()==RootFix3Mode.EXPERIMENTAL
-                        ?proofForSelection!=null&&proofForSelection.approved()
-                        :DcrtContactBatch.newImpactCandidate(pair,evidence,evidencePre,evidenceTick,t.regionHistory);
-                if(sourceComplete&&(resumed!=null||isNewCandidate)
-                        &&!impactScheduler.tryAcquire(pair)){
+                if(deferPair){
                     // Over the per-Plot budget: keep the first-observation evidence, change no
                     // region/credit state, and do not let absence imply separation.
                     boolean kept=impactScheduler.defer(resumed!=null?resumed:new PlotImpactScheduler.Pending(pair,now,evidenceTick,evidence,evidencePre,quality));
@@ -848,6 +861,11 @@ public final class RealFixRuntimeBridge {
                         "quality={} positiveRecords={} directCandidate={} separated={} candidate={} previousPhase={} authority=GRAPH_AUDIT_ONLY",
                         quality,massSafe.contacts().size(),auditEligible,previousSeparated||armedFromGap,transportCandidate,phaseBefore);
                 if(incomplete) {
+                    if(rootFix3.mode()!=RootFix3Mode.LEGACY)try{
+                        if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL)rootFix3.finish(proofForSelection,evidenceTick,false);
+                        rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),credit.evidence(pair).episodeGeneration(),false,
+                                "PAIR_UNKNOWN_"+(!sourceComplete?"SOURCE_"+quality:"DCRT_"+selection.incompleteCause()),proofForSelection,selection.verdictSummary(),credit.settings());
+                    }catch(RuntimeException diagnosticOnly){/* comparison only */}
                     // Selection already resolved regional UNKNOWNs and any capped
                     // independent gap requests. Do not erase their streak a second time.
                     observeUnknown(pair,t,now,true,!selection.incompleteObservation(),!sourceComplete?"SOURCE_"+quality:"DCRT_"+selection.incompleteCause());
@@ -886,8 +904,8 @@ public final class RealFixRuntimeBridge {
                     if(rootFix3.mode()!=RootFix3Mode.LEGACY){
                         if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL)
                             rootFix3.finish(proofForSelection,evidenceTick,result.credited());
-                        rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),result.episode(),
-                                result.credited(),result.reason().name(),proofForSelection);
+                        rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),result.episodeGeneration(),
+                                result.credited(),result.reason().name(),proofForSelection,selection.verdictSummary(),credit.settings());
                     }
                     if(RogTrace.rejectEnabled())noteCreditDecision(pair,t,frame,result,creditPhaseBefore,creditExplain,selection,quality,saturatedPoll,fullPairArmed,previousContactTick);
                     RogTrace.episode(result.episodeGeneration());
@@ -1584,6 +1602,7 @@ public final class RealFixRuntimeBridge {
                         WorldClearanceVerifier.MAX_CELLS,WorldClearanceVerifier.MAX_CONFIRM_PER_TICK); }
             }
         }
+        try{rootFix3.endTick(now);}catch(RuntimeException diagnosticOnly){/* ledger output only */}
     }
 
     /** Only position-dependent material needs a second read at the seal boundary.
@@ -1974,6 +1993,7 @@ public final class RealFixRuntimeBridge {
         // Waiting first-impact evidence of a retired owner can never be spent.
         // A parked Credit re-checks owner generations itself before sealing.
         impactScheduler.invalidateOwner(owner);
+        rootFix3.invalidateOwner(owner);
     }
     private record LivePlot(Box bounds,int runtimeId,FrameMath.Pose pose) { }
     private static boolean runtimeMatches(LivePlot plot,int runtimeId) {

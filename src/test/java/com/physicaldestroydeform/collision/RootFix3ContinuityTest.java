@@ -39,7 +39,10 @@ class RootFix3ContinuityTest {
     @Test void expiredHistoryInsufficient(){reason(RootFix3Continuity.Reason.TOO_FEW_PRE,List.of(s(10,1,2,.01,4)));}
     @Test void missingNativeUnknown(){assertEquals(RootFix3Continuity.Reason.NATIVE_MISSING,new RootFix3Continuity().evaluate(KEY,good(),10,READY,false).reason());}
     @Test void ownerGenerationKeyCannotCoincide(){var different=Pair.canonical("run","minecraft:overworld",new Owner("PLOT:a",2),new Owner("WORLD:minecraft:overworld",1));assertNotEquals(KEY,new RootFix3Continuity.Key(different,"faceA"));}
-    @Test void shapeRevisionChangesUnknown(){var changed=new RootFix3Continuity.Sample(10,1,2,2,2,.025,.01,4,4,0,0);reason(RootFix3Continuity.Reason.SHAPE_EPOCH_CHANGED,List.of(s(10,0,1,.11,4),changed));}
+    // rootFix3-fix contract change: the capture sequence differing between samples (an unrelated block
+    // change anywhere) no longer invalidates history; only a change of a WITNESS section after the
+    // instant does (shapeValid=false, computed per section by the probe).
+    @Test void shapeRevisionChangesUnknown(){var changed=new RootFix3Continuity.Sample(10,1,2,2,2,.025,.01,4,4,0,0,RootFix3Continuity.Kind.PRE,false);reason(RootFix3Continuity.Reason.SHAPE_EPOCH_CHANGED,List.of(s(10,0,1,.11,4),changed));}
     @Test void missingPreSubstepUnknown(){reason(RootFix3Continuity.Reason.PRE_MISSING_OR_DUPLICATE,List.of(s(9,1,1,.11,4),s(10,1,2,.01,4)));}
     @Test void duplicateEpochUnknown(){reason(RootFix3Continuity.Reason.PRE_GAP_SEQUENCE,List.of(s(10,0,2,.11,4),s(10,1,2,.01,4)));}
     @Test void effectSubstepUnknownCannotChooseEarlierFrame(){var x=List.of(s(9,0,1,.11,4),s(9,1,2,.06,4));assertEquals(RootFix3Continuity.Reason.NO_CURRENT_PRE,new RootFix3Continuity().evaluate(KEY,x,10,READY,true).reason());}

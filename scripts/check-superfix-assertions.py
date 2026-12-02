@@ -63,7 +63,29 @@ for term in ('noteCreditDecision(', 'noteObservationUnknown(', 'noteLocalGap(', 
     if term not in bridge:errors.append(f'missing rootFix-rogFix bridge diagnostic: {term}')
 for term in ('preGap(', 'GapDetail', 'regionVerdict(', 'NativeApproachEvidence.diagnose(', 'NativeEffectDirection.diagnose(', 'incompleteCause'):
     if term not in dcrt:errors.append(f'missing rootFix-rogFix DCRT diagnostic: {term}')
+# rootFix3-fix: the new proof replaces ONLY the 1/32 PRE separation test; keep the legacy
+# region/normal/approach gates, the per-section shape clock and the corrected decision.
+for term in ('provedContinuousRecords(', 'continuous.permits(c)', 'projectedGap(', 'shapeUnchanged(', 'RootFix3Continuity.Kind.EFFECT'):
+    if term not in dcrt:errors.append(f'missing rootFix3-fix DCRT wiring: {term}')
+for term in ('continuous::permits', 'NativeEffectDirection.verify(pair,List.of(c)))', 'NativeEffectDirection.verify(pair,group);', 'NativeEffectDirection.verify(pair,eligible);'):
+    if term in dcrt:errors.append(f'rootFix3-fix: EXPERIMENTAL must keep legacy region/normal gates: {term}')
+cont=(main/'RootFix3Continuity.java').read_text()
+for term in ('CONTACT_BEGAN_PREVIOUS_TICK', 'CONTACT_TIME_AMBIGUOUS', 's.get(i).closing(t.pointClosing())', 'Thresholds provisional('):
+    if term not in cont:errors.append(f'missing rootFix3-fix continuity decision: {term}')
+if 'end.pointClosing() : end.linearClosing()' in cont:errors.append('rootFix3-fix: approach must not be measured at the last PRE')
+# rootFix3-fix2: post-solver velocity must not be averaged into the first
+# contact arrival, and later EFFECT poses must not extend that travel window.
+for term in ('int arrival=firstTouch;',
+             'confirmedTouch&&j+1==firstTouch', 's.get(i).gap()-s.get(arrival).gap()'):
+    if term not in cont:errors.append(f'rootFix3-fix2 arrival gate regression: {term}')
+
+shape=(main/'RootFix3ShapeRevision.java').read_text()
+if 'changedSince(' not in shape:errors.append('missing per-section shape clock')
+tracker=(main.parent/'world/WorldBlockMutationTracker.java').read_text()
+if 'RootFix3ShapeRevision.changed(level.dimension()' not in tracker:errors.append('block changes must stamp their own section')
+for term in ('rootFix3.invalidateOwner(', 'rootFix3.endTick(', 'boolean deferPair=isNewCandidate&&!impactScheduler.tryAcquire(pair);', 'selection.verdictSummary(),credit.settings())'):
+    if term not in bridge:errors.append(f'missing rootFix3-fix bridge wiring: {term}')
 credit=(main/'GameImpactCredit.java').read_text()
 if 'Reason predict(Frame frame)' not in credit:errors.append('missing rootFix-rogFix credit predictor')
 if errors:raise SystemExit('\n'.join(errors))
-print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC and rootFix-rogFix diagnostics wiring present')
+print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC, rootFix-rogFix diagnostics and rootFix3-fix wiring present')

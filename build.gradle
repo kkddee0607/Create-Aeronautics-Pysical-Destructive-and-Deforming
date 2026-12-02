@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-rootFix3'
+version = '0.6.1-rootFix3-fix2'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-rootFix3'
+            'PDD-Revision': '0.6.1-rootFix3-fix2'
         ])
     }
 }
@@ -89,7 +89,7 @@ jar {
         systemProperty 'pdd.logs', channels
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
-            ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+            ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFix3FixScenarioTest', 'collision.RootFix3LatestMainDefectTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
@@ -162,3 +162,12 @@ tasks.register('rootFix3Check') {
     dependsOn tasks.named('rootFixRogFixCheck')
 }
 tasks.named('check') { dependsOn tasks.named('rootFix3Check') }
+
+// rootFix3-fix: same full/focused/static gate; RootFix3FixScenarioTest and
+// RootFix3LatestMainDefectTest also run in the focused diagnostics ON/OFF JVMs above.
+tasks.register('rootFix3FixCheck') {
+    group = 'verification'
+    description = 'rootFix3-fix continuous PRE proof corrections, diagnostics and the complete existing gate'
+    dependsOn tasks.named('rootFix3Check')
+}
+tasks.named('check') { dependsOn tasks.named('rootFix3FixCheck') }

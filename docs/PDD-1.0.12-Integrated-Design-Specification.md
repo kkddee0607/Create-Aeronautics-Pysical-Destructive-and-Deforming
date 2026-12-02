@@ -1,5 +1,51 @@
 # PDD 통합 설계서 1.0.12
 
+> **1.0.12 보완 개정 R3F (2026-12-03, rootFix3-fix) [NORMATIVE — 아래 1.0.12 블록과 충돌하면 본 블록이 우선].** 최신 main `339c268`의 rootFix3 구현을 실제 컴파일·JUnit으로 검증하고 정적 검토한 결과, 1.0.12 블록의 "기존 Region·Episode·0.25 재무장·0.15 기준 유지" 문장과 구현이 어긋나거나 연속 증명의 시간 기준이 잘못된 부분을 확인해 아래와 같이 규약을 확정한다. 확정 [NORMATIVE], 실험 [EXPERIMENTAL], 미확정 [UNVERIFIED/FUTURE]를 구분한다.
+
+## 1.0.12 §R3F — 연속 PRE 증명 보완 규약
+
+### R3F-1 증명 대상과 시간축 [NORMATIVE]
+
+- 시간축은 같은 목격 블록 쌍(현재 owner-local 형상, 기존 R2가 읽은 셀)의 **직전 게임 틱 PRE substep 전체 + 현재 틱 PRE substep 전체 + 현재 틱 Effect pose(틱 종료 상태)** 이다. lookback은 **직전 1틱**이며 Ring은 Plot 예산 대기 TTL(3틱)을 포함해 보존하되 그보다 오래된 분리는 증거가 아니다. substep 개수는 Sable `getConfig().substepsPerTick`, 시각은 `getPartialPhysicsTick()`(바이트코드 확인)로 읽으며 하드코딩하지 않는다.
+- 각 시각의 간격 `g`는 그 시각의 양측 pose로 A의 owner-local inward normal을 월드화해 기존 1/32 판정과 동일한 모서리 투영으로 계산한다. 양수 투영 간격은 어떤 축에서도 실제 거리의 하한(분리축 정리)이므로 회전 중에도 건전한 분리 증거다.
+- Native 기록에 substep 번호가 없으므로 **현재 틱에서 `g ≤ separation`인 모든 시각을 가능한 접촉 시각**으로 보고 증명은 그 전부에서 성립해야 한다. 일부만 성립하면 `CONTACT_TIME_AMBIGUOUS`(UNKNOWN). 유리한 PRE 하나를 고르는 판정은 금지한다. Effect pose가 있는데 현재 틱 전체에서 분리 상태이면 기록과 모순(`NO_CONTACT_COMPATIBLE_INSTANT`, UNKNOWN)이다.
+
+### R3F-2 신규 충격의 조건 [NORMATIVE]
+
+각 후보 접촉 시각 c에 대해 다음을 모두 만족해야 한다.
+
+1. c에서 거꾸로 걸어가 처음 만나는 `g > separation` 시각 i가 **분리 증거**다. i는 같은 Region 키에서 마지막으로 관측·소비된 epoch보다 새로워야 한다.
+2. i와 c 사이에 **직전 틱의 확실한 접촉(`g ≤ touch`)** 이 있으면 `CONTACT_BEGAN_PREVIOUS_TICK`(REJECTED). 100 record 포화로 최초 기록이 누락된 뒤 지속 접촉이 늦게 신규 충격으로 승인되는 것을 막는다. `touch < g ≤ separation` 구간은 접근 대역이며 접촉 증거가 아니다(저속 접근이 직전 틱에 대역에 들어간 경우를 오판하지 않는다).
+3. i 이전(창 안)에 확실한 접촉이 있으면 튕김/진동(`EXISTING_CONTACT`, REJECTED).
+4. **접근 속도는 분리 시각 i에서 측정**한다(솔버가 충격을 해소하기 전). 마지막 PRE에서 측정하지 않는다. 기존 0.15 기준과 선속도 규약은 그대로이며, 회전 접점 속도 `v+ω×r`은 각속도 좌표계 증빙(`angularFrameVerified`)이 있을 때만 사용한다.
+5. i부터 첫 확실한 접촉까지의 **자유 비행 구간**만 선/각 운동 잔차 한도로 검사한다. 충격 구간의 속도 급변은 운동 오차가 아니다. 선 잔차는 `|ΔCOM − v_next·dt|`(반암시적 적분)와 사다리꼴 중 작은 값이다.
+6. 관측 폐쇄량 `g_i − g_c`는 측정 운동으로 도달 가능해야 한다: `≤ Σ사다리꼴(closing)·dt + 허용치`. 허용치는 보정 모드에서 `touch + 2·linearResidualLimit·구간수`, 비교(PROVISIONAL) 모드에서 `reach + 1/64`(진단 기본값, 권한 없음).
+7. Effect pose가 없으면 마지막 PRE가 분리 측이고 접촉은 마지막 substep 안에서 일어나야 하며, 마지막 구간에서 간격이 실제로 줄고 있어야 한다.
+
+### R3F-3 형상 불변 [NORMATIVE]
+
+전역 단일 revision을 폐기한다. 모든 서버 블록 전이는 전역 순번을 올리고 **해당 16³ 섹션**만 각인한다. 스냅샷은 캡처 순번을 보존하고, 목격 셀의 섹션이 그 이후 각인되었으면(현재 형상과 비교) 그 시각은 무효다. 무효 시각은 과거 쪽 이력을 잘라내며, 현재 틱 시각이 무효이면 `SHAPE_EPOCH_CHANGED`(UNKNOWN). 표 포화·위치 불명 변경은 이전 스냅샷 전체를 무효화한다. 블록 상태가 아닌 다른 콜라이더 변경은 포착하지 않는다 [UNVERIFIED].
+
+### R3F-4 실행 모드의 경계 [NORMATIVE]
+
+- **LEGACY**: 신규 판정 없음(링·샘플러 미실행). 섹션 각인과 PRE 시계 기록은 진단용 상수 비용만 든다.
+- **SHADOW(기본)**: 권한은 LEGACY. 보정값이 없으면 **PROVISIONAL 임계값**(touch=0 기하 접촉, separation=기존 1/32, 잔차는 보고만)으로 실제 비교 판정을 만든다. PROVISIONAL 승인은 어떤 경우에도 `permits()`가 거짓이며 DCRT로 전달되지 않는다. 진단 사다리 `separation ∈ {1/32,1/64,1/128,1/256,1/512}`의 판정 수를 함께 기록한다(진단 탐침, 확정 문턱 아님).
+- **EXPERIMENTAL**: 보정값 4종과 증빙 5종이 모두 있어야 하며, 없으면 모든 Pair를 `ROOTFIX3_UNVERIFIED_*`로 Q=0 처리한다(기존 동작 유지). 활성 시 신규 증명은 **기존 1/32 단일 시각 PRE 간격 검사만** 대체한다. Region/Episode 자격(ARMED·consumed·0.25 2회 재무장), 모든 PRE 회전 호환 포함 Native 법선 검증(F 방향 증명에도 쓰임), 최초 PRE 선속도 0.15 접근, 지역 2-gap 인증서(PRIOR_REGIONAL_GAP), full-pair ARMED 경로, Plot당 5 슬롯 의미, Credit/2-frame F/측별 F/Q는 LEGACY와 동일하다. 독립 예산이 소진된 후보는 기존 대기열(64개·3틱)에 원래 증거로 보존한다.
+- 독립 예산(12 Pair/틱, Plot당 5, 512 셀/틱)은 **신규 충격 후보**(기존 분류: 최초 관측·새 방향·접근)만 소비한다. 지지·미끄러짐 Pair는 별도 REST 표본(틱당 2개, 48셀)으로만 읽힌다.
+
+### R3F-5 법선 시간 정합 [PROPOSED — 이번 버전 미적용]
+
+Rapier manifold의 `local_n1/local_n2`는 한 시점의 상대 pose로 계산되므로 그 시점의 pose로 변환하면 정확히 반대가 된다. 기존 검증은 Effect pose로 변환하고 모든 PRE 회전이 Effect와 11.46° 이내일 것을 요구한다. 회전 중인 Plot에서는 정상 기록이 Effect 시점 불일치만으로 거절될 수 있다. 이번 버전은 각 PRE와 Effect에서 반대 내적을 계산하는 `NormalTimeFit` 진단(`NORMAL_TIME_FIT` 원장, `NORMAL_REJECT_DETAIL`의 `timeFit=`)만 추가한다. 이 진단으로 "어떤 PRE에서 −1에 근접(exactOpposite)"이 실측 확인되고 사용자가 승인한 경우에만, F 방향 증명을 포함한 법선 계약 개정을 별도 버전에서 적용한다. 방향 검증 실패를 이유로 비방향성 피해를 발행하지 않는다.
+
+### R3F-6 진단 [NORMATIVE — 권한 없음]
+
+`[PDD-ROOTFIX3-LEDGER]`(세션 전체: COMPARE 범주, VERDICT, LADDER, CANDIDATE, BUDGET, PROBE, REST, REST_LADDER, KINEMATICS, DETAIL 생략 수), `[PDD-ROOTFIX3-DIST]`(접촉 부류별 gap·침투 깊이·간격 진폭·최대 접촉 전 간격·closing·Native F·잔차, 운동학 오차), `[PDD-ROOTFIX3-COMPARE]`(Pair·Region 해시·Episode·물리 틱·F·기존 사유·기존 지역 판정·신규 사유·시각별 간격/closing 계열·후보·사다리·가상 Credit), `[PDD-ROOTFIX3-MARK]`(`/pdd mark <label>`, 직전 마커 이후 증분), `[PDD-ROG-REJECT]`의 `REGION_NO_AUDIT`, `ROUTE_AMBIGUOUS`, `NORMAL_TIME_FIT`. 상세 줄은 Pair·범주별 간격과 틱당 상한으로 샘플링하고 생략 수를 원장에 남긴다. 원장 집계는 샘플이 아니다.
+
+### R3F-7 미확정 [UNVERIFIED/FUTURE]
+
+raw 속도 단위(Sable 문서상 m/s·rad/s는 add API 주석만 확인), 각속도 좌표계(월드/바디 — `KINEMATICS|ANGULAR_FRAME_FIT`로 판별), Rapier fork의 contact skin·prediction distance(Native 소스 미확보), 블록 외 콜라이더 변경, Pair별 Native 독립 관측, Native substep 번호. 위 값을 확인하기 전 EXPERIMENTAL 보정값을 사실처럼 입력해서는 안 된다.
+
+
 > **1.0.12 개정 (2026-12-02) [NORMATIVE] — rootFix3 연속 PRE / 실행 모드.** 아래 1.0.11 본문 전체를 보존한다. 충돌 관측·신규 충격 승인에 관한 충돌 조항은 이 1.0.12 조항이 우선하며, 기존 물성/손상/변형/Stress/영속성/두 프레임 F Peak/측별 F/Q 단일 Credit은 변경하지 않는다. 원본 수치 0.15, 1/32(LEGACY만), 지역 분리 0.25 및 Plot당 정밀 Pair 5개도 유지한다.
 
 ## 1.0.12 신규 규약: PRE 기반 증명 / 상태 및 실행 분리
@@ -2723,3 +2769,49 @@ Owner·generation·좌표계 검증, 지속 지지·미끄러짐·압착 Q=0, �
 - 단위: `RootFix2IpcTest`(포화 Pair 평가 허용, 전송/capture 차단, 99 floor+1 wall 100 record, 지지 슬롯 미소비, Plot 5/양측 소비/World 무제한, 대기 증거 원래 tick 유지·만료·상한·generation, 2-frame peak 상승/다른 방향 제외/F0 봉인/MAX_GAME_F 포화/미승인 불가/상한), `DuoDcrtFixTest`(포화 미관측 Region은 실제 gap만 인정, 전송 손실은 gap 연쇄 단절).
 - 정적: `pddReleaseContract`, `pddWiringContract`(폐기된 `requestCappedGaps`/`cappedPositiveInput`/`||nativeCap)` 재도입 감지).
 - 인게임(사용자): 접지 Plot에 다른 Plot 충돌, 바닥 주행 중 벽 충돌, 정지 Plot 신규 Q=0, 벽 지속 압착 Q=0, 동시 다중 충돌과 `PLOT_BUDGET_DEFER/PENDING_RESUMED/PENDING_EXPIRED`, `IPC_CAPPED_PAIR_ADMITTED`, `F_PEAK_COLLECTING/F_PEAK_SEALED`(F0→Fevent) 로그 대조.
+
+
+## 40. 1.0.12 R3F 보완 개정 추적·검증 현황 (0.6.1-rootFix3-fix)
+
+### 40.1 구현 상태
+
+| 항목 | 상태 | 소스 |
+|---|---|---|
+| 접근 속도를 분리 시각에서 측정, 모든 접촉 후보 시각 검증, Effect pose 시각, 직전 틱 접촉 거절, lookback 1틱 | [IMPLEMENTED] | `RootFix3Continuity` |
+| 자유 비행 구간만 잔차 검사, 반암시적/사다리꼴 잔차 | [IMPLEMENTED] | `RootFix3Continuity`, `RootFix3Probe` |
+| 섹션 단위 형상 시계, 현재 형상 대비 검사, 과거 이력 절단 | [IMPLEMENTED] | `RootFix3ShapeRevision`, `WorldBlockMutationTracker`, `DcrtContactBatch.continuousProbe` |
+| EXPERIMENTAL에서 기존 Region 자격·법선·0.15 접근·PRIOR_REGIONAL_GAP 유지, 1/32만 대체 | [IMPLEMENTED] | `DcrtContactBatch.select/provedContinuousRecords` |
+| SHADOW PROVISIONAL 비교·사다리, 후보 전용 예산, REST 표본, 예산 소진 후보 대기열 보존 | [IMPLEMENTED] | `RootFix3Evaluator`, `RealFixRuntimeBridge` |
+| 비교 원장·분포·운동학·마커·8.4 진단 | [IMPLEMENTED] | `RootFix3Ledger`, `KinematicCheck`, `NormalTimeFit`, `PhysicalDestroyDeform` |
+| 법선 시간 정합의 권한 적용 | [PROPOSED] | R3F-5 |
+| Pair별 Native 독립 관측, Native substep 번호, 콜라이더 generation | [PLANNED/BLOCKED] | Sable Native 확장 필요 |
+
+### 40.2 필수 회귀
+
+`RootFix3LatestMainDefectTest`(최신 main 결함 재발 방지), `RootFix3FixScenarioTest`(지시서 시나리오 1~30 중 서버 없이 검증 가능한 항목), 기존 `RootFix3ContinuityTest`/`RootFix3InfrastructureTest`(계약 변경 1건 명시), 전체 기존 회귀와 진단 ON/OFF JVM, 정적 계약 `pddReleaseContract`/`pddWiringContract`.
+
+
+## 41. 1.0.12 rootFix3-fix2 추가 정정 — 첫 접촉 도달 거리와 PRE 만료
+
+본 절은 기존 1.0.12 및 §R3F, §40을 대체하지 않고 그 위에 추가한다. 2026-12-03 첨부 rootFix3-fix 전체 소스 기준으로 재검토했다.
+
+### 41.1 첫 접촉 이후 속도·자세를 도착 증명에 재사용하지 않는다
+
+- Native collision record는 정확한 물리 substep 번호를 제공하지 않는다. 그러므로 현재 틱의 각 접촉 가능 PRE/EFFECT 순간을 모두 검사한다는 §R3F 규약은 유지한다.
+- 그러나 도착 거리 적분 구간은 각 후보의 **최초로 기하학적 접촉이 확정된 순간**(`gap <= calibrated touch`)까지만으로 제한한다. 그 후에도 `gap <= separation`으로 남아 있는 시점은 같은 접촉의 가능한 기록 시점으로 검증하되, 추가적인 *충격 전 이동 거리*로 합산하지 않는다.
+- 최초 접촉으로 끝나는 마지막 구간의 속도는 **그 구간 시작 PRE의 충격 전 속도**를 사용한다. 다음 PRE의 속도가 이미 solver impulse 및 penetration correction의 결과일 수 있으므로 평균을 내지 않는다. 최초 접촉 전의 순수 자유비행 구간은 이전처럼 양 끝 속도 사다리꼴 근사를 유지한다.
+- 최초 접촉 순간까지 관측한 간격 폐쇄량은 유지한다. 실제 도달 거리보다 크면 기존 `ARRIVAL_UNPROVED` 불확정 판정을 유지하며, 실제로 도달할 수 없는 접촉을 승인하는 완화가 아니다.
+- 접촉 시작 이후의 자세는 여전히 형상·법선·Region·중복 Credit 감사 대상이다. 이 절은 **연속 PRE 도착 거리 계산의 시간 범위만 수정**하며, 기존 권한 검사·F/Q·Stress·두 프레임 봉인·1회 Credit·0.15 접근 임계값은 변경하지 않는다.
+- 현재 `linearMotionResidual`/`angularMotionResidual`의 충격 세그먼트 경계 구분은 별도 실측·후속 설계 과제이며, 인게임 검증 전 완전한 물리 적합성을 선언하지 않는다.
+
+### 41.2 만료 PRE 링의 안전한 정리
+
+- `RootFix3PreHistory` 보존 한도 `MAX_GAME_TICKS + PENDING_TTL_TICKS`는 변경하지 않는다.
+- `runtimeStamp`가 확인된 스냅샷은 그 캡처 서버 틱으로, `UNKNOWN`인 스냅샷은 스냅샷 자체의 서버 틱으로 만료 여부를 판단한다. 오래된 UNKNOWN 스냅샷이 링 용량을 차지해 최신 PRE를 밀어내는 것을 방지한다.
+- 실제 링 포화로 삭제한 프레임은 해당 기간의 `windowIncomplete`로 계속 식별한다. 정상 만료는 포화 누락으로 집계하지 않는다. 만료된 누락 기록 키도 안전하게 정리한다.
+
+### 41.3 검증과 미확정
+
+- 추가 회귀: `RootFix3Fix2RegressionTest` 5개 — 충격 이후 0 속도, EFFECT 도착 중복, 물리적으로 불가능한 도착, UNKNOWN runtime stamp 만료.
+- Gradle/JUnit/Actions/인게임은 이 배포 제작자가 실행하지 않았다. 이전 첨부 rootFix3-fix의 1,038개 통과는 **이전 제작 환경 보고**이며 현재 1,043개의 실제 성공 증거가 아니다.
+- Sable Native poll 상한 100, 법선 시간 정합 11.46° 제한, 회전만의 충격, 각속도 좌표계, 접촉 skin, 실제 속도 단위 및 Shape collider generation은 이 정정 범위에서 해결되지 않았다. EXPERIMENTAL은 사용자가 SHADOW 실측 후 검증하지 않은 한 fail-closed로 유지한다.

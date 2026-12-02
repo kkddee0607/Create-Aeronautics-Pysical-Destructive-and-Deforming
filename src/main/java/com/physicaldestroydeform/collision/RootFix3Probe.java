@@ -37,6 +37,19 @@ record RootFix3Probe(RootFix3Continuity.Key key,List<RootFix3Continuity.Sample> 
         return norm(center(current).minus(center(previous))
                 .minus(current.linearRaw().plus(previous.linearRaw()).times(dt*0.5)));
     }
+    /** rootFix3-fix: Sable/Rapier integrate x with the post-solve velocity (semi-implicit),
+     * which is the NEXT PRE's raw velocity in free flight; the trapezoid is exact for a
+     * constant acceleration. Both are plausible until the unit/integration convention is
+     * verified in game, so the smaller residual is used and both are logged. */
+    static double semiImplicitResidual(CollisionFrame.Body previous,CollisionFrame.Body current,double dt) {
+        if(previous==null&&current==null)return 0;
+        if(previous==null||current==null||!(dt>0))return Double.NaN;
+        return norm(center(current).minus(center(previous)).minus(current.linearRaw().times(dt)));
+    }
+    static double bestLinearResidual(CollisionFrame.Body previous,CollisionFrame.Body current,double dt){
+        double a=linearResidual(previous,current,dt),b=semiImplicitResidual(previous,current,dt);
+        if(Double.isNaN(a))return b;if(Double.isNaN(b))return a;return Math.min(a,b);
+    }
     static double angularResidual(CollisionFrame.Body previous,CollisionFrame.Body current,double dt) {
         if(previous==null&&current==null)return 0;
         if(previous==null||current==null||!(dt>0))return Double.NaN;

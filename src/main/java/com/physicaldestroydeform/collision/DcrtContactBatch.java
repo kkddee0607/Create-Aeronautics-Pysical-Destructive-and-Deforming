@@ -205,9 +205,9 @@ final class DcrtContactBatch {
         var normals=new ArrayList<DirectionalContactRegions.Direction>(input.size());
         int invalidWitnesses=0;
         for(var c:input){
-            var n=proofs.computeIfAbsent(NormalKey.of(c),k->continuous==null
-                    ?NativeEffectDirection.verify(pair,List.of(c),pre)
-                    :NativeEffectDirection.verify(pair,List.of(c)));
+            // rootFix3-fix: every mode keeps the legacy all-PRE normal gate; it also proves the F
+            // direction used by damage, which this release must not change (IDS 1.0.12 §R3F-5).
+            var n=proofs.computeIfAbsent(NormalKey.of(c),k->NativeEffectDirection.verify(pair,List.of(c),pre));
             var sample=DcrtSpatialFootprint.Sample.of(pair,c);
             if(n.owners().size()!=2||sample==null){
                 // IPC: one unverifiable record is excluded on its own. It is
@@ -220,11 +220,14 @@ final class DcrtContactBatch {
                             "pair={} idA={} idB={} F={} candidateQ={} recordTick={} frameA={} frameB={} capSaturated={} {} authority=NONE",
                             pair,c.idA(),c.idB(),c.rawImpactScalar(),settings.candidate(c.rawImpactScalar()),c.serverTick(),c.frameA()!=null,c.frameB()!=null,c.capSaturated(),
                             sample==null?"reason=OWNER_FRAME_INVALID sourceSideA="+SableConsumerTargets.sourceSide(pair.a().stableKey(),c,pair.dimension())+" sourceSideB="+SableConsumerTargets.sourceSide(pair.b().stableKey(),c,pair.dimension())
-                                    :NativeEffectDirection.diagnose(pair,List.of(c),pre));
+                                    :NativeEffectDirection.diagnose(pair,List.of(c),pre)+" "+NormalTimeFit.evaluate(c,pre).brief()+" coordinate=WORLD_FROM_EFFECT_POSE");
+                    // rootFix3-fix §5: would the record fit at a PRE instant? Analysis only, never admission.
+                    if(sample!=null)RogTrace.reject("NORMAL_TIME_FIT",why+"|"+NormalTimeFit.evaluate(c,pre).fit());
                 }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","NORMAL_DETAIL");}
                 if(RogTrace.evidenceSlot(Stage.R05,"DCRT_INVALID_WITNESS"))RogTrace.detail(Stage.R05,"DCRT_INVALID_WITNESS","reason={} nativeRecords={} policy=RECORD_EXCLUDED",sample==null?"OWNER_FRAME_INVALID":"NORMAL_UNVERIFIED:"+why,input.size());
                 continue;
             }
+            if(diag&&usable.isEmpty())try{RogTrace.reject("NORMAL_TIME_FIT","VERIFIED|"+NormalTimeFit.evaluate(c,pre).fit());}catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","NORMAL_TIME_FIT");}
             usable.add(c);samples.add(sample);normals.add(new DirectionalContactRegions.Direction(n.forOwner(pair.a().stableKey()).inward(),n.forOwner(pair.b().stableKey()).inward()));
         }
         if(usable.isEmpty())return incomplete(history,now,input,"ALL_RECORDS_UNVERIFIABLE");
@@ -241,8 +244,7 @@ final class DcrtContactBatch {
         // against all compatible old surfaces before inspecting a new target.
         for(var indices:groups){
             var group=indices.stream().map(records::get).toList();
-            var normal=continuous==null?NativeEffectDirection.verify(pair,group,pre)
-                    :NativeEffectDirection.verify(pair,group);
+            var normal=NativeEffectDirection.verify(pair,group,pre);
             if(normal.owners().size()!=2)return incomplete(history,now,records,"GROUP_NORMAL_UNVERIFIED");
             var direction=new DirectionalContactRegions.Direction(normal.forOwner(pair.a().stableKey()).inward(),normal.forOwner(pair.b().stableKey()).inward());
             var prior=previous.stream().filter(t->history.directionMatches(t,direction)).toList();
@@ -250,13 +252,19 @@ final class DcrtContactBatch {
             var fresh=new Route(null,prior);
             for(int i:indices){
                 var sample=samples.get(i);var possible=new ArrayList<DirectionalContactRegions.Track>();
+                // rootFix3-fix §8.4 diagnostics: the relation already computed for each prior (no second charge).
+                final List<String> routeWhy=diag?new ArrayList<>():null;
                 for(var t:prior){
                     var relation=spatialWork.relation(t.surface,t.probe,sample);
                     // Unverified/old footprint is not proof of disjointness.
-                    if(relation!=DcrtSpatialFootprint.Relation.DISJOINT||t.lastSeen!=now-1&&t.phase!=DirectionalContactRegions.Phase.ARMED)possible.add(t);
+                    if(relation!=DcrtSpatialFootprint.Relation.DISJOINT||t.lastSeen!=now-1&&t.phase!=DirectionalContactRegions.Phase.ARMED){
+                        possible.add(t);
+                        if(routeWhy!=null)routeWhy.add(relation!=DcrtSpatialFootprint.Relation.DISJOINT?"SPATIAL_"+relation:"STALE_FOOTPRINT");
+                    }
                 }
                 if(spatialWork.exhausted())return incomplete(history,now,records,"ROUTING_WORK_EXHAUSTED");
                 if(possible.size()>1){
+                    if(routeWhy!=null)noteRouteAmbiguity(pair,possible,routeWhy,records.get(i),direction);
                     anyUnknown=true;verdict.accept("ROUTE_AMBIGUOUS_MULTIPLE_PRIOR_REGIONS");
                     for(var t:possible){t.ambiguousTick=now;history.unknown(t,now);}
                     continue;
@@ -284,9 +292,8 @@ final class DcrtContactBatch {
         }
         var closing=new HashMap<NormalKey,Double>();
         var eligibleApproach=new HashSet<Contact>();
-        for(var c:records){var key=NormalKey.of(c);double v=closing.computeIfAbsent(key,k->NativeApproachEvidence.earliestClosing(pair,pre,proofs.get(k),tick));
-            if((continuous!=null&&continuous.permits(c)) || NativeApproachEvidence.regionApproach(v)&&continuous==null)
-                eligibleApproach.add(c);}
+        // rootFix3-fix: the 0.15 approach gate is unchanged in every mode.
+        for(var c:records){var key=NormalKey.of(c);double v=closing.computeIfAbsent(key,k->NativeApproachEvidence.earliestClosing(pair,pre,proofs.get(k),tick));if(NativeApproachEvidence.regionApproach(v))eligibleApproach.add(c);}
         if(diag)try{
             var closingDetails=new HashMap<NormalKey,NativeApproachEvidence.ClosingDetail>();
             Contact strongest=null;
@@ -310,12 +317,12 @@ final class DcrtContactBatch {
         // Audit once per direction, not once per provisional component. All
         // restricted views and separation probes share this charged cache.
         int auditCount=0;
-        for(var cluster:clusters)if(needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,continuous))auditCount++;
+        for(var cluster:clusters)if(needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now))auditCount++;
         int budget=SableContactRegions.RUNTIME_MAX_UNIQUE_CELLS_PER_SIDE/Math.max(1,auditCount);
         var accepted=new ArrayList<Part>();var admitted=new HashSet<Contact>();boolean restingOnly=true;
         for(var cluster:clusters){
             var routes=cluster.routes;
-            boolean audit=needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,continuous);
+            boolean audit=needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now);
             SableContactRegions.Prepared prepared=null;TargetDirections auditDirections=null;
             var auditRecords=new ArrayList<Contact>();
             if(audit){
@@ -397,16 +404,23 @@ final class DcrtContactBatch {
                 // not replace only the pose using unaudited sliding samples.
                 if(!track.observed||track.phase!=DirectionalContactRegions.Phase.ACTIVE_SPENT&&track.phase!=DirectionalContactRegions.Phase.OBSERVED_UNSPENT)restingOnly=false;
                 var approaching=r.records.stream().filter(eligibleApproach::contains).toList();
-                boolean eligibleTrack=continuous==null?history.eligible(track,true,fullPairArmed)
-                        :track.pendingTick<0&&track.ambiguousTick!=now&&approaching.stream().anyMatch(continuous::permits);
+                // rootFix3-fix: Region/Episode eligibility (ARMED, consumed latch, 0.25 re-arm) is the
+                // legacy contract in every mode; the new proof only replaces the PRE separation test.
+                boolean eligibleTrack=history.eligible(track,true,fullPairArmed);
                 boolean candidate=!r.withhold&&prepared!=null&&eligibleTrack&&!approaching.isEmpty()&&settings.candidate(peakOf(approaching))>=1;
-                if(!candidate)verdict.accept(regionVerdict(r.withhold,prepared!=null,eligibleTrack,track,
-                        !approaching.isEmpty(),r.records.stream().anyMatch(c->settings.candidate(c.rawImpactScalar())>=1)));
+                if(!candidate){
+                    boolean impactF=r.records.stream().anyMatch(c->settings.candidate(c.rawImpactScalar())>=1);
+                    verdict.accept(regionVerdict(r.withhold,prepared!=null,eligibleTrack,track,!approaching.isEmpty(),impactF));
+                    if(diag&&prepared==null)try{RogTrace.reject("REGION_NO_AUDIT",noAuditCause(audit,track,history,fullPairArmed,now,!approaching.isEmpty(),
+                            settings.candidate(peakOf(approaching))>=1)+(approaching.isEmpty()?"|NOT_APPROACHING":"|APPROACHING")+(impactF?"|IMPACT_F":"|LOW_F"));}
+                        catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","REGION_NO_AUDIT");}
+                }
                 List<Contact> proved=List.of();boolean retryable=false;
                 if(candidate){
                     restingOnly=false;
-                    var proof=continuous!=null?provedContinuousRecords(pair,approaching,pre,proofs,prepared,continuous,track.id)
-                            :fullPairArmed?new GapProof(approaching,false):provedRecords(pair,approaching,pre,proofs,prepared,reentry,track.id);
+                    var proof=fullPairArmed?new GapProof(approaching,false)
+                            :continuous!=null?provedContinuousRecords(pair,approaching,pre,proofs,prepared,continuous,reentry,track.id)
+                            :provedRecords(pair,approaching,pre,proofs,prepared,reentry,track.id);
                     proved=proof.records;retryable=proof.retryable;
                     boolean provedBelowQ=!proved.isEmpty()&&settings.candidate(peakOf(proved))<1;
                     if(settings.candidate(peakOf(proved))<1)proved=List.of();
@@ -428,8 +442,7 @@ final class DcrtContactBatch {
                 history.observed(track,!proved.isEmpty()||retryable);
             }
             if(!eligible.isEmpty()){
-                var normal=continuous==null?NativeEffectDirection.verify(pair,eligible,pre)
-                        :NativeEffectDirection.verify(pair,eligible);
+                var normal=NativeEffectDirection.verify(pair,eligible,pre);
                 boolean unchanged=!prepared.extraReads()&&eligible.equals(auditRecords)&&coverage.size()==eligible.size()&&tracks.size()==1;
                 var td=unchanged?auditDirections:TargetDirections.forEvent(pair,eligible,pre,tick,true);
                 var selected=unchanged?prepared:prepared.restrict(server,pair,eligible,td,budget,coverage);
@@ -463,6 +476,35 @@ final class DcrtContactBatch {
         var result=new DcrtContactBatch(accepted,restingOnly&&!anyUnknown,groups.size(),excluded,anyUnknown?excluded:0,excludedPeak);
         result.verdicts=java.util.Collections.unmodifiableMap(verdicts);
         return result;
+    }
+    /** rootFix3-fix §8.4: the real reason a route got no shape audit (diagnostic only).
+     * {@code clusterAudit}: the cluster as a whole requested an audit. */
+    static String noAuditCause(boolean clusterAudit,DirectionalContactRegions.Track track,DirectionalContactRegions history,
+                               boolean fullPairArmed,long now,boolean approaching,boolean approachingImpactQ){
+        if(clusterAudit)return "CLUSTER_AUDIT_RECORDS_EMPTY_ALL_ROUTES_AMBIGUOUS";
+        if(track==null)return "NO_TRACK";
+        if(track.ambiguousTick==now)return "TRACK_AMBIGUOUS_THIS_TICK";
+        if(!history.eligible(track,true,fullPairArmed))return "TRACK_NOT_ELIGIBLE_"+track.phase+(track.consumed?"_CONSUMED":"")+(track.retry?"_RETRY":"")+(track.pendingTick>=0?"_PENDING":"");
+        if(!approaching)return "NO_APPROACHING_RECORD";
+        if(!approachingImpactQ)return "APPROACHING_BELOW_Q";
+        return "OTHER";
+    }
+    /** rootFix3-fix §8.4: why a witness matched several prior regions. Diagnostic only. */
+    private static void noteRouteAmbiguity(Pair pair,List<DirectionalContactRegions.Track> possible,List<String> why,
+                                           Contact record,DirectionalContactRegions.Direction direction){
+        try{
+            int spatial=0,stale=0;for(var w:why)if(w.equals("STALE_FOOTPRINT"))stale++;else spatial++;
+            RogTrace.reject("ROUTE_AMBIGUOUS","CANDIDATES_"+Math.min(possible.size(),9)+(possible.size()>9?"+":"")+"|SPATIAL_"+spatial+"|STALE_"+stale);
+            if(RogTrace.periodic(Stage.R05,"ROUTE_AMBIGUOUS_DETAIL")){
+                var j=new StringJoiner(",","[","]");
+                for(int k=0;k<possible.size();k++){var t=possible.get(k);
+                    j.add("{region="+t.id+" match="+why.get(k)+" phase="+t.phase+" consumed="+t.consumed+" lastSeen="+t.lastSeen+" lastGap="+t.lastGap
+                            +" anchorA="+t.anchor.a()+" anchorB="+t.anchor.b()+" surface="+(t.surface!=null)+" probe="+(t.probe!=null)+"}");}
+                RogTrace.detail(Stage.R05,"ROUTE_AMBIGUOUS_DETAIL","pair={} candidates={} directionA={} directionB={} recordF={} recordTick={} pointA={} pointB={} regions={} stateAfter=ALL_UNKNOWN_THIS_TICK authority=NONE",
+                        pair,possible.size(),direction.a(),direction.b(),record.rawImpactScalar(),record.serverTick(),
+                        SableConsumerTargets.candidate(record,true),SableConsumerTargets.candidate(record,false),j);
+            }
+        }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","ROUTE_AMBIGUOUS");}
     }
     /** rootFix-rogFix: the first failing term of the candidate conjunction, in source
      * order, plus whether the region was approaching and carried impact-size F. */
@@ -499,13 +541,10 @@ final class DcrtContactBatch {
             return new CoverageKey(c.pollId(),c.runtimeStamp(),c.idA(),c.idB(),c.frameA(),c.frameB(),c.rawImpactScalar());
         }
     }
-    private static boolean needsAudit(Cluster cluster,DirectionalContactRegions history,Set<Contact> approaching,Settings settings,boolean fullPairArmed,long now,
-                                      RootFix3Evaluator.Report continuous){
+    private static boolean needsAudit(Cluster cluster,DirectionalContactRegions history,Set<Contact> approaching,Settings settings,boolean fullPairArmed,long now){
         for(var r:cluster.routes){
             if(r.track==null)return true; // first observation, including support
-            boolean eligible=continuous==null?history.eligible(r.track,true,fullPairArmed)
-                    :r.track.pendingTick<0&&r.records.stream().anyMatch(continuous::permits);
-            if(r.track.ambiguousTick!=now&&eligible&&r.records.stream().anyMatch(c->approaching.contains(c)&&settings.candidate(c.rawImpactScalar())>=1))return true;
+            if(r.track.ambiguousTick!=now&&history.eligible(r.track,true,fullPairArmed)&&r.records.stream().anyMatch(c->approaching.contains(c)&&settings.candidate(c.rawImpactScalar())>=1))return true;
         }
         return false;
     }
@@ -540,28 +579,40 @@ final class DcrtContactBatch {
     /** Independent evidence belongs to a single original native record. The
      * complete-input gate is applied before this method, never bypassed here. */
     private record GapProof(List<Contact> records,boolean retryable) {}
-    /** The new path retains the ORIGINAL shape/owner validation and target
-     * budget. Only the fixed 1/32 PRE gap condition is replaced by a temporal
-     * certificate over the very same owner-local witnesses. */
+    /** EXPERIMENTAL: identical to {@link #provedRecords} (capture, normal, pose and witness
+     * prechecks in the same order with the same reads; the regional two-gap certificate
+     * PRIOR_REGIONAL_GAP stays a shared proof) except that the fixed 1/32 single-instant
+     * gap is replaced by the continuous temporal certificate of the very same record. */
     private static GapProof provedContinuousRecords(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
                     Map<NormalKey,NativeEffectDirection.Result> normals,SableContactRegions.Prepared prepared,
-                    RootFix3Evaluator.Report continuous,long region) {
+                    RootFix3Evaluator.Report continuous,Set<Contact> reentry,long region) {
+        final boolean diag=RogTrace.rejectEnabled();
         if(prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NONE
-                &&prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NO_VERIFIED_REGION)
-            return new GapProof(List.of(),false);
-        var first=NativeApproachEvidence.earliest(pair,pre,records.getFirst().serverTick());
-        if(first==null)return new GapProof(List.of(),false);
-        var verified=new ArrayList<Contact>();
-        for(var c:records) {
-            if(!continuous.permits(c))continue;
-            // Recheck these exact live witnesses against the existing R2 batch.
-            var detail=preGap(pair,c,first,normals.get(NormalKey.of(c)),prepared.auditBatch(),false);
-            if(detail.status()==GapStatus.INVALID_CAPTURE||detail.status()==GapStatus.INVALID_POSE
-                    ||detail.status()==GapStatus.AUDIT_BUDGET_EXHAUSTED)return new GapProof(List.of(),false);
-            if(detail.witnessesA()<=0||detail.witnessesB()<=0)continue;
-            verified.add(c);
+                &&prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NO_VERIFIED_REGION){
+            if(diag)RogTrace.reject("PRE_GAP","CPP|AUDIT_UNPROVED:"+prepared.direct.trace().failure());
+            return new GapProof(List.of(),true);
         }
-        return new GapProof(List.copyOf(verified),false);
+        var first=NativeApproachEvidence.earliest(pair,pre,records.getFirst().serverTick());
+        if(first==null){if(diag)RogTrace.reject("PRE_GAP","CPP|PRE_FRAME_MISSING");return new GapProof(List.of(),false);}
+        var verified=new ArrayList<Contact>();boolean retryable=false;
+        for(var c:records) {
+            var normal=normals.get(NormalKey.of(c));
+            var detail=preGap(pair,c,first,normal,prepared.auditBatch(),reentry.contains(c));
+            var status=detail.status();
+            if(status==GapStatus.INVALID_CAPTURE||status==GapStatus.INVALID_POSE||status==GapStatus.AUDIT_BUDGET_EXHAUSTED){
+                if(diag)RogTrace.reject("PRE_GAP","CPP|"+status+":"+detail.cause());
+                return new GapProof(List.of(),status==GapStatus.AUDIT_BUDGET_EXHAUSTED);
+            }
+            if(status==GapStatus.AMBIGUOUS_TARGET){retryable=true;if(diag)RogTrace.reject("PRE_GAP","CPP|AMBIGUOUS_TARGET:"+detail.cause());continue;}
+            boolean prior="PRIOR_REGIONAL_GAP".equals(detail.cause());
+            boolean proved=prior||continuous.permits(c);
+            if(proved){
+                double closing=NativeApproachEvidence.earliestClosing(pair,pre,normal,c.serverTick());
+                if(!NativeApproachEvidence.regionApproach(closing)){if(diag)RogTrace.reject("PRE_GAP","CPP|SUPPORT_CONTACT");continue;}
+                verified.add(c);
+            }else if(diag)RogTrace.reject("PRE_GAP","CPP|"+continuous.reasonFor(c)+"|legacy="+detail.cause());
+        }
+        return new GapProof(List.copyOf(verified),retryable);
     }
     private static GapProof provedRecords(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
                           Map<NormalKey,NativeEffectDirection.Result> normals,SableContactRegions.Prepared prepared,Set<Contact> reentry,long region){
@@ -689,28 +740,37 @@ final class DcrtContactBatch {
                     +"|"+ContactFeatureResolver.axes(record,sb==1);
             var region=new RootFix3Continuity.Key(pair,key);
             var observations=new ArrayList<RootFix3Continuity.Sample>();
+            Vec inward=n.forOwner(pair.a().stableKey()).inward();
+            Vec ca=SableConsumerTargets.candidate(record,sa==1);
+            Vec cb=SableConsumerTargets.candidate(record,sb==1);
             CollisionFrame.Snapshot prior=null;
             for(var snap:history) {
                 if(snap==null||snap.phase()!=CollisionFrame.Phase.PRE_SOLVER||
                         !pair.dimension().equals(snap.dimension()))continue;
+                boolean current=snap.serverTick()==record.serverTick();
                 var clock=snap.clock();
-                if(!clock.valid() || !snap.containerAvailable() ||snap.shapeRevision()<0)
-                    return RootFix3Probe.invalid("PRE_CLOCK_OR_SHAPE_UNKNOWN");
-                if(record.runtimeStamp().known()&&snap.runtimeStamp().known()
-                        &&record.runtimeStamp().serverIdentity()!=snap.runtimeStamp().serverIdentity())
-                    return RootFix3Probe.invalid("SERVER_ID_CHANGED");
-                Pose pa=BilateralContactSurface.prePose(record,sa==1,snap);
-                Pose pb=BilateralContactSurface.prePose(record,sb==1,snap);
-                if(pa==null||pb==null)return RootFix3Probe.invalid("PRE_OWNER_POSE_INVALID");
-                Vec world=pa.toWorldNormal(n.forOwner(pair.a().stableKey()).inward());
-                double minA=Double.POSITIVE_INFINITY,maxB=Double.NEGATIVE_INFINITY;
-                for(var w:a)minA=Math.min(minA,projection(w.boxes,w.pos,pa,world,true));
-                for(var w:b)maxB=Math.max(maxB,projection(w.boxes,w.pos,pb,world,false));
-                double gap=minA-maxB;
-                var ba=RootFix3Probe.body(snap,pair.a().stableKey());
-                var bb=RootFix3Probe.body(snap,pair.b().stableKey());
-                Vec ca=SableConsumerTargets.candidate(record,sa==1);
-                Vec cb=SableConsumerTargets.candidate(record,sb==1);
+                // rootFix3-fix: an unusable OLDER instant truncates the history before it;
+                // only an unusable instant of the record's own tick invalidates the probe.
+                String problem=null;
+                if(!clock.valid() || !snap.containerAvailable() ||snap.shapeRevision()<0)problem="PRE_CLOCK_OR_SHAPE_UNKNOWN";
+                else if(record.runtimeStamp().known()&&snap.runtimeStamp().known()
+                        &&record.runtimeStamp().serverIdentity()!=snap.runtimeStamp().serverIdentity())problem="SERVER_ID_CHANGED";
+                Pose pa=null,pb=null;CollisionFrame.Body ba=null,bb=null;
+                if(problem==null){
+                    pa=BilateralContactSurface.prePose(record,sa==1,snap);
+                    pb=BilateralContactSurface.prePose(record,sb==1,snap);
+                    if(pa==null||pb==null)problem="PRE_OWNER_POSE_INVALID";
+                }
+                if(problem==null)try{
+                    ba=RootFix3Probe.body(snap,pair.a().stableKey());
+                    bb=RootFix3Probe.body(snap,pair.b().stableKey());
+                }catch(IllegalArgumentException missing){problem="PRE_OWNER_BODY_INVALID";}
+                if(problem!=null){
+                    if(current)return RootFix3Probe.invalid(problem);
+                    observations.clear();prior=null;continue;
+                }
+                Vec world=pa.toWorldNormal(inward);
+                double gap=projectedGap(a,b,pa,pb,inward);
                 double lin=RootFix3Probe.closing(ba,bb,world,ca,cb,false);
                 double point=RootFix3Probe.closing(ba,bb,world,ca,cb,true);
                 double motion=Double.NaN,angular=Double.NaN;
@@ -718,20 +778,62 @@ final class DcrtContactBatch {
                     double dt=RootFix3Probe.elapsed(prior,snap);
                     var oldA=RootFix3Probe.body(prior,pair.a().stableKey());
                     var oldB=RootFix3Probe.body(prior,pair.b().stableKey());
-                    double la=RootFix3Probe.linearResidual(oldA,ba,dt);
-                    double lb=RootFix3Probe.linearResidual(oldB,bb,dt);
+                    double la=RootFix3Probe.bestLinearResidual(oldA,ba,dt);
+                    double lb=RootFix3Probe.bestLinearResidual(oldB,bb,dt);
                     double aa=RootFix3Probe.angularResidual(oldA,ba,dt);
                     double ab=RootFix3Probe.angularResidual(oldB,bb,dt);
                     motion=Math.max(la,lb);angular=Math.max(aa,ab);
                 }
                 observations.add(new RootFix3Continuity.Sample(snap.serverTick(),clock.index(),clock.count(),
-                        snap.epoch(),snap.shapeRevision(),clock.secondsPerStep(),gap,lin,point,motion,angular));
+                        snap.epoch(),snap.shapeRevision(),clock.secondsPerStep(),gap,lin,point,motion,angular,
+                        RootFix3Continuity.Kind.PRE,shapeUnchanged(pair.dimension(),a,b,snap.shapeRevision())));
                 prior=snap;
+            }
+            // End-of-tick instant: the effect-phase owner poses captured after the last
+            // substep. No block can change inside the native step, so it shares the last
+            // PRE's shape validity. Omitted (never guessed) when unavailable.
+            if(prior!=null&&prior.serverTick()==record.serverTick()&&prior.clock().index()==prior.clock().count()-1){
+                Pose ea=effectPose(record,sa==1),eb=effectPose(record,sb==1);
+                if(ea!=null&&eb!=null){
+                    double effectGap=projectedGap(a,b,ea,eb,inward);
+                    var last=observations.getLast();
+                    if(Double.isFinite(effectGap))observations.add(new RootFix3Continuity.Sample(record.serverTick(),prior.clock().count(),prior.clock().count(),
+                            prior.epoch(),prior.shapeRevision(),prior.clock().secondsPerStep(),effectGap,Double.NaN,Double.NaN,Double.NaN,Double.NaN,
+                            RootFix3Continuity.Kind.EFFECT,last.shapeValid()));
+                }
             }
             return new RootFix3Probe(region,observations,"GEOMETRY_OBSERVED");
         }catch(RuntimeException invalid){return RootFix3Probe.invalid("SHAPE_OR_POSE_EXCEPTION_"+invalid.getClass().getSimpleName());}
     }
-    private record Witness(Target target,BlockPos pos,List<AABB> boxes) {}
+    record Witness(Target target,BlockPos pos,List<AABB> boxes) {}
+    /** rootFix3-fix: the same witness pair projected on A's inward normal at ONE instant's poses
+     * (identical corner projection to the legacy single-instant PRE gap). A positive value is a
+     * lower bound of the true distance of the witness boxes on any axis (separating-axis), so it
+     * is a sound separation proof under rotation as well. */
+    static double projectedGap(List<Witness> a,List<Witness> b,Pose pa,Pose pb,Vec inwardLocalA){
+        Vec world=pa.toWorldNormal(inwardLocalA);
+        double minA=Double.POSITIVE_INFINITY,maxB=Double.NEGATIVE_INFINITY;
+        for(var w:a)minA=Math.min(minA,projection(w.boxes,w.pos,pa,world,true));
+        for(var w:b)maxB=Math.max(maxB,projection(w.boxes,w.pos,pb,world,false));
+        return minA-maxB;
+    }
+    private static final Pose EFFECT_WORLD=new Pose(new Vec(0,0,0),new Vec(0,0,0),new Vec(1,1,1),0,0,0,1);
+    /** Effect-phase pose of one record side (World: fixed basis). Unit scale only, as prePose. */
+    private static Pose effectPose(Contact record,boolean first){
+        int id=first?record.idA():record.idB();
+        if(id==-1)return EFFECT_WORLD;
+        var f=first?record.frameA():record.frameB();
+        if(f==null||f.pose()==null||!f.pose().valid())return null;
+        var sc=f.pose().scale();
+        if(Math.abs(sc.x()-1)>1e-9||Math.abs(sc.y()-1)>1e-9||Math.abs(sc.z()-1)>1e-9)return null;
+        return f.pose();
+    }
+    /** rootFix3-fix: no witness section changed after this instant (checked against the current shapes). */
+    private static boolean shapeUnchanged(String dimension,List<Witness> a,List<Witness> b,long revision){
+        for(var w:a)if(RootFix3ShapeRevision.changedSince(dimension,w.pos.getX(),w.pos.getY(),w.pos.getZ(),revision))return false;
+        for(var w:b)if(RootFix3ShapeRevision.changedSince(dimension,w.pos.getX(),w.pos.getY(),w.pos.getZ(),revision))return false;
+        return true;
+    }
     static boolean positiveCandidateGap(double minA,double maxB){
         double gap=minA-maxB;
         return Double.isFinite(minA)&&Double.isFinite(maxB)&&Double.isFinite(gap)&&gap>RealFixBoundsEvidence.APPROACH_DELTA;

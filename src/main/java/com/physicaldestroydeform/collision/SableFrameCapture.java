@@ -57,7 +57,7 @@ public final class SableFrameCapture {
                     && Math.abs(scaled-Math.rint(scaled))<1e-7) {
                 clock=new CollisionFrame.PhysicsClock((int)Math.rint(scaled)-1,count,0.05/count);
             }
-        } catch(RuntimeException unavailable) { /* preserve UNKNOWN */ }
+        } catch(RuntimeException|LinkageError unavailable) { /* preserve UNKNOWN; never disturb the physics tick */ }
         long shapeRevision=RootFix3ShapeRevision.current();
         if(container!=null)for(ServerSubLevel sub:container.getAllSubLevels()) {
             if(sub==null||sub.isRemoved())continue;
