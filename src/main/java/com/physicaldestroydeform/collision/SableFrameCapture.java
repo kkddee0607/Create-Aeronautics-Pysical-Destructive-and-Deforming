@@ -48,6 +48,17 @@ public final class SableFrameCapture {
         var stamp=ContactBatchStamp.capture(level);
         ServerSubLevelContainer container=SubLevelContainer.getContainer(level);
         var bodies=new ArrayList<Body>();
+        CollisionFrame.PhysicsClock clock=CollisionFrame.PhysicsClock.UNKNOWN;
+        if(phase==Phase.PRE_SOLVER)try {
+            int count=system.getConfig().substepsPerTick;
+            double partial=system.getPartialPhysicsTick();
+            double scaled=partial*count;
+            if(count>0 && count<=1024 && Double.isFinite(scaled)
+                    && Math.abs(scaled-Math.rint(scaled))<1e-7) {
+                clock=new CollisionFrame.PhysicsClock((int)Math.rint(scaled)-1,count,0.05/count);
+            }
+        } catch(RuntimeException unavailable) { /* preserve UNKNOWN */ }
+        long shapeRevision=RootFix3ShapeRevision.current();
         if(container!=null)for(ServerSubLevel sub:container.getAllSubLevels()) {
             if(sub==null||sub.isRemoved())continue;
             try {
@@ -72,10 +83,10 @@ public final class SableFrameCapture {
             }catch(RuntimeException broken) {
                 BODY_ERRORS.increment();
                 // Malformed bodies are not silently mapped to a world block. See per-step validity gate.
-                return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,false,stamp);
+                return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,false,stamp,clock,shapeRevision);
             }
         }
-        return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,container!=null,stamp);
+        return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,container!=null,stamp,clock,shapeRevision);
     }
     /** Event is emitted by Sable after prePhysicsTick, before solver physicsTick. */
     public static void onPre(SubLevelPhysicsSystem system) {

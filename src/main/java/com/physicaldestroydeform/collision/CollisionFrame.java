@@ -58,9 +58,28 @@ public final class CollisionFrame {
         public boolean canMutateWorld() { return false; }
     }
 
+    /** Sable 2.0.6 bytecode: physicsTick(dt=0.05/substepsPerTick),
+     * prePhysicsTick is called for each substep before its solver step.
+     * Index is from getPartialPhysicsTick(), not the Native record (which has none). */
+    public record PhysicsClock(int index,int count,double secondsPerStep) {
+        public static final PhysicsClock UNKNOWN=new PhysicsClock(-1,0,Double.NaN);
+        public boolean valid() { return index>=0 && count>=1 && index<count
+                && Double.isFinite(secondsPerStep) && secondsPerStep>0
+                && Math.abs(secondsPerStep*count-0.05)<1e-10; }
+        public double withinTickSeconds(){return valid()?index*secondsPerStep:Double.NaN;}
+    }
     public record Snapshot(long epoch, long serverTick, String dimension, Phase phase,
-                           List<Body> bodies, boolean containerAvailable,ContactBatchStamp runtimeStamp) {
-        public Snapshot { bodies=List.copyOf(bodies);if(runtimeStamp==null)runtimeStamp=ContactBatchStamp.UNKNOWN; }
+                           List<Body> bodies, boolean containerAvailable,ContactBatchStamp runtimeStamp,
+                           PhysicsClock clock,long shapeRevision) {
+        public Snapshot {
+            bodies=List.copyOf(bodies);
+            if(runtimeStamp==null)runtimeStamp=ContactBatchStamp.UNKNOWN;
+            if(clock==null)clock=PhysicsClock.UNKNOWN;
+        }
+        public Snapshot(long epoch,long serverTick,String dimension,Phase phase,List<Body> bodies,
+                        boolean containerAvailable,ContactBatchStamp runtimeStamp){
+            this(epoch,serverTick,dimension,phase,bodies,containerAvailable,runtimeStamp,PhysicsClock.UNKNOWN,-1);
+        }
         public Snapshot(long epoch,long serverTick,String dimension,Phase phase,List<Body> bodies,boolean containerAvailable){
             this(epoch,serverTick,dimension,phase,bodies,containerAvailable,ContactBatchStamp.UNKNOWN);
         }

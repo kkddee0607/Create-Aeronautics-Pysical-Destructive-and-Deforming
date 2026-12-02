@@ -93,6 +93,9 @@ public final class RealFixRuntimeBridge {
     // IDS 1.0.11 IPC: per-Plot new-impact evaluation budget and two-frame impact peak.
     private final PlotImpactScheduler impactScheduler=new PlotImpactScheduler();
     private final ImpactPeakCollector peakCollector=new ImpactPeakCollector();
+    // rootFix3 runs on the same server tick, but owns NO legacy Region/Credit state.
+    private final RootFix3Settings rootFix3Settings=RootFix3Settings.fromSystemProperties();
+    private final RootFix3Evaluator rootFix3=new RootFix3Evaluator(rootFix3Settings);
     // rootFix-rogFix: last local-gap outcome per proof path (diagnostics only, never read by authority).
     private String lastPlanarGapReason="NOT_RUN",lastBilateralGapReason="NOT_RUN";
     /** Operator opt-out restores first-frame sealing (IDS 1.0.10 behaviour) for comparison runs. */
@@ -275,6 +278,7 @@ public final class RealFixRuntimeBridge {
 
     public void clear() {
         credit.clear();regionLedger.clear();worldClearance.clear();tracked.clear();generations.clear();lastLocalGap=null;lastFullGap=null;
+        rootFix3.clear();
         contactHistory.clear();impactScheduler.clear();peakCollector.clear();
         runId=UUID.randomUUID().toString();
         refreshDropBaseline();
@@ -385,6 +389,9 @@ public final class RealFixRuntimeBridge {
         }
     }
 
+    /** Frozen settings: a JVM property change mid-session does not switch mode. */
+    public String rootFix3Status(){return rootFix3.modeStatus();}
+    public String rootFix3Summary(){return rootFix3.summary();}
     private String calibrationIdentity() {
         // Name-based UUID is a stable, bounded checkpoint namespace, not a security checksum.
         var material=MaterialRegistry.snapshot();
@@ -450,6 +457,9 @@ public final class RealFixRuntimeBridge {
         lastMalformed=NativeCollisionTelemetry.malformed();
         lastCallbackDropped=com.physicaldestroydeform.diagnostics.SableContactQueue.dropped();
         lastPreHistoryDropped=SableFrameCapture.preHistoryDropped();
+        // The legacy path receives its original same-tick PRE list unchanged.
+        // Only the isolated rootFix3 ring may read earlier PRE snapshots.
+        rootFix3.begin(now,pre);
         final Map<Stamp,List<NativeCollisionTelemetry.Contact>> raw=new HashMap<>();
         for(var c:nativeEvents){
             if(c==null)continue;
@@ -617,7 +627,29 @@ public final class RealFixRuntimeBridge {
                     if(RogTrace.eventSlot(Stage.R05,"PENDING_RESUMED"))RogTrace.detail(Stage.R05,"PENDING_RESUMED","pair={}/{} originTick={} nativeTick={} records={} quality={} ageTicks={}",
                             pair.a().stableKey(),pair.b().stableKey(),resumed.originTick(),resumed.nativeTick(),resumed.records().size(),resumed.quality(),now-resumed.originTick());
                 }
-                if(sourceComplete&&(resumed!=null||DcrtContactBatch.newImpactCandidate(pair,evidence,evidencePre,evidenceTick,t.regionHistory))
+                RootFix3Evaluator.Report newProof=null;
+                if(rootFix3.mode()!=RootFix3Mode.LEGACY){
+                    try {newProof=rootFix3.evaluate(server,pair,evidence,evidenceTick,sourceComplete,!complete,
+                                rootFix3LifecycleStable(pair,evidenceTick));}
+                    catch(RuntimeException unexpected){
+                        // An independent comparison failure may NEVER change SHADOW authority.
+                        newProof=RootFix3Evaluator.Report.uncertain("EVALUATOR_EXCEPTION_"+unexpected.getClass().getSimpleName(),
+                                RootFix3Continuity.Verdict.UNCERTAIN);
+                    }
+                    if(rootFix3.mode()==RootFix3Mode.SHADOW)rootFix3.finish(newProof,evidenceTick,newProof.approved());
+                }
+                if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&!rootFix3Settings.experimentalReady()){
+                    contacted.add(pair);zero++;
+                    observeUnknown(pair,t,now,true,true,"ROOTFIX3_UNVERIFIED_"+rootFix3Settings.unmet());
+                    if(RogTrace.periodic(Stage.R05,"ROOTFIX3_EXPERIMENTAL_BLOCKED"))RogTrace.detail(Stage.R05,"ROOTFIX3_EXPERIMENTAL_BLOCKED",
+                            "pair={} cause={} grant=DENIED",pair,rootFix3Settings.unmet());
+                    continue;
+                }
+                final RootFix3Evaluator.Report proofForSelection=newProof;
+                boolean isNewCandidate=rootFix3.mode()==RootFix3Mode.EXPERIMENTAL
+                        ?proofForSelection!=null&&proofForSelection.approved()
+                        :DcrtContactBatch.newImpactCandidate(pair,evidence,evidencePre,evidenceTick,t.regionHistory);
+                if(sourceComplete&&(resumed!=null||isNewCandidate)
                         &&!impactScheduler.tryAcquire(pair)){
                     // Over the per-Plot budget: keep the first-observation evidence, change no
                     // region/credit state, and do not let absence imply separation.
@@ -634,7 +666,8 @@ public final class RealFixRuntimeBridge {
                 int gapRequestStart=gapRequests.size();
                 try {
                     selection=DcrtContactBatch.select(server,pair,evidence,evidencePre,evidenceTick,now,sourceComplete,fullPairArmed,credit.settings(),t.regionHistory,
-                            track->gapRequests.add(new GapRequest(pair,track)));
+                            track->gapRequests.add(new GapRequest(pair,track)),
+                            rootFix3.mode()==RootFix3Mode.EXPERIMENTAL?proofForSelection:null);
                 }catch(RuntimeException invalid){
                     gapRequests.subList(gapRequestStart,gapRequests.size()).clear();
                     observeUnknown(pair,t,now,true,true,"DCRT_SELECTION_EXCEPTION_"+invalid.getClass().getSimpleName());
@@ -848,6 +881,14 @@ public final class RealFixRuntimeBridge {
                     final String creditExplain=creditExplainText;
                     var result=selection.authorized()?credit.stepRegional(frame):credit.step(frame);
                     authorization=result;
+                    // Compare only after the ACTUAL credit decision. Both paths share
+                    // observations, not an imaginary independent damage simulation.
+                    if(rootFix3.mode()!=RootFix3Mode.LEGACY){
+                        if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL)
+                            rootFix3.finish(proofForSelection,evidenceTick,result.credited());
+                        rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),result.episode(),
+                                result.credited(),result.reason().name(),proofForSelection);
+                    }
                     if(RogTrace.rejectEnabled())noteCreditDecision(pair,t,frame,result,creditPhaseBefore,creditExplain,selection,quality,saturatedPoll,fullPairArmed,previousContactTick);
                     RogTrace.episode(result.episodeGeneration());
                     if(RogTrace.stageEnabled(Stage.R05)&&(fullTrace||result.credited()||t.impactTrace.sample(now,result.reason(),VERF_SAMPLE_TICKS)))
@@ -1731,6 +1772,18 @@ public final class RealFixRuntimeBridge {
         if(runtimeId==-1)return "WORLD:"+dimension;
         String stable=index.bodies.get(runtimeId);
         return AMBIGUOUS_OWNER.equals(stable)?null:stable;
+    }
+    /** The current lifecycle may not authorize a historical PRE crossing a reload.
+     * The conservative three-tick window is rejected if a binding changed inside it. */
+    private boolean rootFix3LifecycleStable(Pair pair,long nativeTick){
+        for(var owner:java.util.List.of(pair.a(),pair.b())){
+            if(owner.stableKey().startsWith("WORLD:"))continue;
+            var binding=lifecycleBinding(pair.dimension(),owner.stableKey());
+            if(binding==null || !binding.active() || binding.orphaned() ||
+                    binding.generation()!=owner.generation() || binding.changedTick()>=nativeTick-2)
+                return false;
+        }
+        return true;
     }
     private NeoForgePlotGateway.LifecycleBinding lifecycleBinding(String dim,String stable){
         if(plotCommit==null||!stable.startsWith("PLOT:"))return null;

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-rootFix-rogFix'
+version = '0.6.1-rootFix3'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-rootFix-rogFix'
+            'PDD-Revision': '0.6.1-rootFix3'
         ])
     }
 }
@@ -89,7 +89,7 @@ jar {
         systemProperty 'pdd.logs', channels
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
-            ['collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+            ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
@@ -154,3 +154,11 @@ tasks.register('rootFixRogFixCheck') {
     dependsOn tasks.named('rootFix2Check')
 }
 tasks.named('check') { dependsOn tasks.named('rootFixRogFixCheck') }
+
+// rootFix3 preserves the original complete full/focused/static gates; these are added fixtures.
+tasks.register('rootFix3Check') {
+    group = 'verification'
+    description = 'rootFix3 continuous PRE proof and independent SHADOW regression checks'
+    dependsOn tasks.named('rootFixRogFixCheck')
+}
+tasks.named('check') { dependsOn tasks.named('rootFix3Check') }

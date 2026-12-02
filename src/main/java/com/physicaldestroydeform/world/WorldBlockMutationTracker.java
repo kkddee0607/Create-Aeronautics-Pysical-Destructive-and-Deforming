@@ -17,6 +17,7 @@ public final class WorldBlockMutationTracker {
         NativeLineageTransfer.begin(service,plotService,level,transform,positions);
     }
     public static void onSetBlockState(Level level,BlockPos pos,BlockState previous,BlockState next) {
+        com.physicaldestroydeform.collision.RootFix3ShapeRevision.changed();
         NativeLineageTransfer.observe(level,pos,previous,next);
         WorldCommitService active=service;
         if(active!=null&&!level.isClientSide() && previous!=null)
