@@ -343,6 +343,62 @@ public final class GameImpactCredit {
         return decision(s,Reason.APPROVED,frame,q);
     }
 
+    /** rootFix-rogFix DIAGNOSTIC: the Reason {@link #step(Frame)} would return for
+     * this frame from the CURRENT state, computed without mutating anything.
+     * Kept branch-for-branch identical to step(); a regression test pins them. */
+    Reason predict(Frame frame) {
+        Objects.requireNonNull(frame);
+        State s=states.get(frame.pair());
+        if(s==null){if(states.size()>=config.maxEntries())return Reason.STATE_CAPACITY_EXCEEDED;s=new State();}
+        if(frame.tick()<=s.tick)return Reason.STALE_FRAME;
+        if(frame.positivelySeparated())return Reason.SEPARATION_WARMUP;
+        if(frame.records().isEmpty())return Reason.UNKNOWN_SEPARATION;
+        if(s.phase==Phase.OBSERVATION_UNKNOWN)return Reason.INITIAL_CONTACT_UNKNOWN;
+        boolean pending;
+        if(s.phase==Phase.COOLING||s.phase==Phase.UNINITIALIZED){
+            if(!(s.phase==Phase.UNINITIALIZED&&frame.verifiedApproach()))return Reason.INITIAL_CONTACT_UNKNOWN;
+            pending=true;
+        }else if(s.phase==Phase.ARMED){
+            pending=frame.verifiedApproach();
+        }else if(s.phase==Phase.ACTIVE&&s.episode>0&&frame.independentlyVerifiedReimpact()&&frame.verifiedApproach()
+                &&frame.tick()-s.authorizationTick>=config.quietFrames()){
+            pending=true;
+        }else if(s.phase==Phase.ACTIVE&&s.episode==0&&frame.verifiedApproach()&&(!s.pendingApproach||s.burstFrames>=2)
+                &&(s.authorizationTick<0||frame.tick()-s.authorizationTick>=config.quietFrames())){
+            pending=true;
+        }else if(s.phase!=Phase.ACTIVE||!s.pendingApproach||s.burstFrames>=2){
+            return Reason.DUPLICATE_EPISODE;
+        }else pending=s.pendingApproach;
+        if(!pending)return Reason.APPROACH_UNVERIFIED;
+        if(frame.targetA()==null&&frame.targetB()==null)return Reason.TARGET_UNVERIFIED;
+        if(config.candidate(frame.forcePeak())<1.0)return Reason.BELOW_THRESHOLD;
+        return Reason.APPROVED;
+    }
+    /** DIAGNOSTIC: compact state + frame flags + predicted reason + what evidence would
+     * change it. For logs only; never consulted by any authorization. */
+    String explain(Frame frame) {
+        State s=states.get(frame.pair());
+        Reason r=predict(frame);
+        String state=s==null?"state=NEW":"phase="+s.phase+" episode="+s.episode+" generation="+s.episodeGeneration
+                +" separatedSamples="+s.separatedSamples+"/"+config.separatedFrames()+" pendingApproach="+s.pendingApproach
+                +" burstFrames="+s.burstFrames+" authorizationTick="+s.authorizationTick+" lastTick="+s.tick
+                +" authAge="+(s.authorizationTick<0?-1:frame.tick()-s.authorizationTick)+" quietFrames="+config.quietFrames();
+        String need=switch(r){
+            case INITIAL_CONTACT_UNKNOWN->s!=null&&s.phase==Phase.OBSERVATION_UNKNOWN
+                    ?"REARM:"+config.separatedFrames()+"_POSITIVE_SEPARATION_SAMPLES_OR_REGIONAL_DCRT_PROOF"
+                    :s!=null&&s.phase==Phase.COOLING?"REARM:POSITIVE_SEPARATION_TO_ARMED_OR_REGIONAL_DCRT_PROOF"
+                    :"FIRST_CONTACT_NEEDS_VERIFIED_APPROACH_OR_REGIONAL_DCRT_PROOF";
+            case DUPLICATE_EPISODE->"SAME_EPISODE:SEPARATION_COOLING_ARMED_OR_REGIONAL_DCRT_PROOF";
+            case APPROACH_UNVERIFIED->"VERIFIED_PRE_SOLVER_APPROACH";
+            case TARGET_UNVERIFIED->"OWNER_LOCAL_R2_TARGET";
+            case BELOW_THRESHOLD->"Q_CANDIDATE>=1";
+            default->"NONE";
+        };
+        return state+" verifiedApproach="+frame.verifiedApproach()+" reimpact="+frame.independentlyVerifiedReimpact()
+                +" separatedFrame="+frame.positivelySeparated()+" records="+frame.records().size()+" F="+frame.forcePeak()
+                +" candidateQ="+config.candidate(frame.forcePeak())+" predicted="+r+" need="+need;
+    }
+
     /** Production DCRT entry. Caller has already verified independently armed
      * regional witnesses and supplies ONLY eligible native records. The same
      * Pair state/sequence enforces one credit per tick even across regions. */

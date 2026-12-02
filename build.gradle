@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-rootFix2'
+version = '0.6.1-rootFix-rogFix'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-rootFix2'
+            'PDD-Revision': '0.6.1-rootFix-rogFix'
         ])
     }
 }
@@ -89,7 +89,7 @@ jar {
         systemProperty 'pdd.logs', channels
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
-            ['collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+            ['collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
@@ -146,4 +146,11 @@ tasks.register('rootFix2Check') {
     description = 'rootFix2 IPC full regression, diagnostic ON/OFF fixtures and static contracts'
     dependsOn tasks.named('rootFixCheck'), tasks.named('pddReleaseContract'), tasks.named('pddWiringContract')
 }
-tasks.named('check') { dependsOn tasks.named('rootFix2Check') }
+// rootFix-rogFix: diagnostics-only release. Same full/focused/static gate plus the
+// new diagnostic fixtures (already in the focused ON/OFF JVMs above).
+tasks.register('rootFixRogFixCheck') {
+    group = 'verification'
+    description = 'rootFix-rogFix diagnostics: full regression, ON/OFF fixtures and static contracts'
+    dependsOn tasks.named('rootFix2Check')
+}
+tasks.named('check') { dependsOn tasks.named('rootFixRogFixCheck') }

@@ -158,6 +158,70 @@ public final class NativeEffectDirection {
         }
         return matching>0;
     }
+    /** rootFix-rogFix DIAGNOSTIC ONLY: replays {@link #verify(GameImpactCredit.Pair,List,List)}
+     * and reports the first failing record with the measured value behind the
+     * reason (opposing-normal dot, round-trip, or per-substep pose agreement).
+     * Never changes or caches a verification result. */
+    static String diagnose(GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> contacts,
+                           List<CollisionFrame.Snapshot> preFrames){
+        try{
+            var base=verify(pair,contacts);
+            if(base.owners().isEmpty()){
+                if(contacts!=null)for(int i=0;i<contacts.size();i++){
+                    var c=contacts.get(i);
+                    if(c==null)return "reason="+base.reason()+" record="+i+" detail=NULL_RECORD";
+                    String a=owner(c.idA(),c.frameA(),c.dimension()),b=owner(c.idB(),c.frameB(),c.dimension());
+                    if(a==null||b==null||a.equals(b))return "reason="+base.reason()+" record="+i+" ownerA="+a+" ownerB="+b+" idA="+c.idA()+" idB="+c.idB()+" frameA="+(c.frameA()!=null)+" frameB="+(c.frameB()!=null);
+                    try{
+                        Vec localA=new Vec(c.ax(),c.ay(),c.az()).unit(),localB=new Vec(c.bx(),c.by(),c.bz()).unit();
+                        Vec worldA=world(localA,c.idA(),c.frameA()),worldB=world(localB,c.idB(),c.frameB());
+                        double dot=worldA.dot(worldB);
+                        if(dot>-MIN_OPPOSING_COS)return "reason="+base.reason()+" record="+i+" opposingDot="+fmt(dot)+" required<="+(-MIN_OPPOSING_COS)+" angleBetweenNormalsDeg="+fmt(Math.toDegrees(Math.acos(Math.max(-1,Math.min(1,dot)))))+" worldA="+worldA+" worldB="+worldB+" F="+c.rawImpactScalar();
+                        Vec inA=local(worldA.times(-1),c.idA(),c.frameA()),inB=local(worldB.times(-1),c.idB(),c.frameB());
+                        double ra=inA.dot(localA.times(-1)),rb=inB.dot(localB.times(-1));
+                        if(ra<0.999999||rb<0.999999)return "reason="+base.reason()+" record="+i+" roundTripA="+fmt(ra)+" roundTripB="+fmt(rb)+" required>=0.999999";
+                    }catch(IllegalArgumentException invalid){return "reason="+base.reason()+" record="+i+" detail="+invalid.getMessage();}
+                }
+                return "reason="+base.reason()+" records="+(contacts==null?0:contacts.size())+" meanResultant="+fmt(base.meanResultant())+" required>="+MIN_MEAN_RESULTANT;
+            }
+            if(preFrames==null||preFrames.isEmpty())return "reason=MISSING_PRE_SOLVER_POSE preFrames=0";
+            for(var c:contacts){
+                if(c.idA()>=0){String d=substepDetail(c.idA(),c.frameA(),c.dimension(),c.serverTick(),preFrames);if(d!=null)return "reason=PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED side=A id="+c.idA()+" "+d;}
+                if(c.idB()>=0){String d=substepDetail(c.idB(),c.frameB(),c.dimension(),c.serverTick(),preFrames);if(d!=null)return "reason=PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED side=B id="+c.idB()+" "+d;}
+            }
+            return "reason=VERIFIED";
+        }catch(RuntimeException unexpected){return "reason=DIAGNOSE_EXCEPTION type="+unexpected.getClass().getSimpleName();}
+    }
+    /** null when the same check as sameLinearFrameAcrossSubsteps passes. */
+    static String substepDetail(int id,NativeCollisionTelemetry.OwnerFrame frame,String dimension,long tick,
+                                List<CollisionFrame.Snapshot> snapshots){
+        if(frame==null||frame.pose()==null||!frame.pose().valid())return "detail=EFFECT_FRAME_MISSING_OR_INVALID";
+        var e=frame.pose();int matching=0;int substeps=0;
+        for(var s:snapshots){
+            if(s==null||s.phase()!=CollisionFrame.Phase.PRE_SOLVER||s.serverTick()!=tick||!dimension.equals(s.dimension()))continue;
+            substeps++;
+            CollisionFrame.Body match=null;int found=0;
+            for(var b:s.bodies())if(b.runtimeId()==id){found++;match=b;}
+            if(found>1)return "detail=DUPLICATE_RUNTIME_ID epoch="+s.epoch()+" substeps="+substeps;
+            if(match==null)return "detail=BODY_MISSING_IN_PRE epoch="+s.epoch()+" substeps="+substeps;
+            if(!frame.uuid().equals(match.plotId()))return "detail=UUID_MISMATCH epoch="+s.epoch()+" effect="+frame.uuid()+" pre="+match.plotId();
+            if(match.pose()==null||!match.pose().valid())return "detail=PRE_POSE_INVALID epoch="+s.epoch();
+            var p=match.pose();
+            double dot=e.qx()*p.qx()+e.qy()*p.qy()+e.qz()*p.qz()+e.qw()*p.qw();
+            double ea=e.qx()*e.qx()+e.qy()*e.qy()+e.qz()*e.qz()+e.qw()*e.qw();
+            double pa=p.qx()*p.qx()+p.qy()*p.qy()+p.qz()*p.qz()+p.qw()*p.qw();
+            double agreement=dot*dot/(ea*pa);
+            double angle=Math.toDegrees(2*Math.acos(Math.max(0,Math.min(1,Math.sqrt(Math.max(0,agreement))))));
+            if(!Double.isFinite(dot)||!Double.isFinite(ea)||!Double.isFinite(pa)||agreement<.995*.995)
+                return "detail=ROTATION_DIFFERS epoch="+s.epoch()+" substepIndex="+(substeps-1)+" agreement="+fmt(agreement)+" required>="+fmt(.995*.995)+" rotationDeltaDeg="+fmt(angle)+" limitDeg="+fmt(Math.toDegrees(2*Math.acos(.995)));
+            if(!sameScale(e.scale().x(),p.scale().x())||!sameScale(e.scale().y(),p.scale().y())||!sameScale(e.scale().z(),p.scale().z()))
+                return "detail=SCALE_DIFFERS epoch="+s.epoch()+" effectScale="+e.scale()+" preScale="+p.scale();
+            matching++;
+        }
+        if(matching==0)return "detail=NO_PRE_SUBSTEP_FOR_TICK tick="+tick;
+        return null;
+    }
+    private static String fmt(double v){return Double.isFinite(v)?String.format(java.util.Locale.ROOT,"%.6f",v):String.valueOf(v);}
     private static boolean sameScale(double a,double b) {
         return Double.isFinite(a) && Double.isFinite(b)
                 && Math.abs(a-b)<=1.0e-5*Math.max(1.0,Math.max(Math.abs(a),Math.abs(b)));

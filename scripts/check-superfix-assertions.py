@@ -12,7 +12,7 @@ for term in ('DcrtContactBatch.select(', 'credit.stepRegional(frame)', 'selectio
     if term not in bridge:errors.append(f'missing live direct-seed wiring: {term}')
 if bridge.find('var damageRegions=')>bridge.find('regionLedger.issueContactSeeds('):errors.append('expansion must precede sealing')
 dcrt=(main/'DcrtContactBatch.java').read_text()
-for term in ('SableContactRegions.prepare(', 'selected.exact()', 'part.prepared.expand()', 'provedRecords(', 'preGapStatus(', 'history.reserve(', 'pendingHistory.finish(', 'prepared.disconnected(', 'history.eligible(', 'mapToDouble(Contact::rawImpactScalar).max()'):
+for term in ('SableContactRegions.prepare(', 'selected.exact()', 'part.prepared.expand()', 'provedRecords(', 'preGap(', 'history.reserve(', 'pendingHistory.finish(', 'prepared.disconnected(', 'history.eligible(', 'mapToDouble(Contact::rawImpactScalar).max()'):
     if term not in dcrt:errors.append(f'missing DCRT authority or shared budget: {term}')
 for term in ('probeReimpact', 'lastCreditedRegions'):
     if term in bridge:errors.append(f'retired pair-wide authorization: {term}')
@@ -58,5 +58,12 @@ for term in ('admission(pairEvidenceUsable,input)', 'newImpactCandidate(', 'appr
     if term not in dcrt:errors.append(f'missing rootFix2 DCRT admission: {term}')
 for term in ('requestCappedGaps', 'cappedPositiveInput', '||nativeCap)'):
     if term in bridge or term in dcrt:errors.append(f'retired poll-wide cap veto: {term}')
+# rootFix-rogFix diagnostics must stay wired (they are read by no authorization).
+for term in ('noteCreditDecision(', 'noteObservationUnknown(', 'noteLocalGap(', 'logPollComposition(', 'CAPPED_DIMENSION_ABSENT_NO_FULL_GAP', 'credit.explain(frame)'):
+    if term not in bridge:errors.append(f'missing rootFix-rogFix bridge diagnostic: {term}')
+for term in ('preGap(', 'GapDetail', 'regionVerdict(', 'NativeApproachEvidence.diagnose(', 'NativeEffectDirection.diagnose(', 'incompleteCause'):
+    if term not in dcrt:errors.append(f'missing rootFix-rogFix DCRT diagnostic: {term}')
+credit=(main/'GameImpactCredit.java').read_text()
+if 'Reason predict(Frame frame)' not in credit:errors.append('missing rootFix-rogFix credit predictor')
 if errors:raise SystemExit('\n'.join(errors))
-print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair and rootFix2 IPC wiring present')
+print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC and rootFix-rogFix diagnostics wiring present')

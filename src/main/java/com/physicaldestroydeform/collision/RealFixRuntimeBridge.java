@@ -93,6 +93,8 @@ public final class RealFixRuntimeBridge {
     // IDS 1.0.11 IPC: per-Plot new-impact evaluation budget and two-frame impact peak.
     private final PlotImpactScheduler impactScheduler=new PlotImpactScheduler();
     private final ImpactPeakCollector peakCollector=new ImpactPeakCollector();
+    // rootFix-rogFix: last local-gap outcome per proof path (diagnostics only, never read by authority).
+    private String lastPlanarGapReason="NOT_RUN",lastBilateralGapReason="NOT_RUN";
     /** Operator opt-out restores first-frame sealing (IDS 1.0.10 behaviour) for comparison runs. */
     static final boolean TWO_FRAME_PEAK=!"false".equalsIgnoreCase(System.getProperty("pdd.ipc.twoFramePeak","true"));
     enum PreviewMode {
@@ -435,6 +437,7 @@ public final class RealFixRuntimeBridge {
                 "false"));
         if(plotCommit!=null)plotCommit.refreshLifecycle(now);
         for(var expired:impactScheduler.begin(now)){
+            if(RogTrace.rejectEnabled())RogTrace.reject("PLOT_BUDGET","EXPIRED");
             // Evidence that waited past its TTL is dropped, never turned into a late impact.
             if(RogTrace.eventSlot(Stage.R05,"PENDING_EXPIRED"))RogTrace.detail(Stage.R05,"PENDING_EXPIRED","pair={}/{} originTick={} nativeTick={} records={} ageTicks={} Q=0",
                     expired.pair().a().stableKey(),expired.pair().b().stableKey(),expired.originTick(),expired.nativeTick(),expired.records().size(),now-expired.originTick());
@@ -554,6 +557,7 @@ public final class RealFixRuntimeBridge {
                 Pair pair=owners.pair();
                 ownerPairCounts.merge(new SceneKey(stamp.dimension,stamp.tick,pair.a().stableKey(),pair.b().stableKey()),1,Integer::sum);
             }
+            if(RogTrace.rejectEnabled())logPollComposition(batch,contactsByPair,resolvedOwners,pollCap,values.size());
             // IPC: first-impact evidence waiting for a budget slot is evaluated
             // before this tick's new candidates. Stable sort keeps batch order otherwise.
             var orderedGroups=new ArrayList<>(batch.groups());
@@ -579,7 +583,7 @@ public final class RealFixRuntimeBridge {
                 if(ownerPairCounts.getOrDefault(scene,0)!=1) {
                     contacted.add(pair);
                     contactHistory.invalidatePair(pair);
-                    var oldTrack=tracked.get(pair);if(oldTrack!=null)observeUnknown(pair,oldTrack,now,true);
+                    var oldTrack=tracked.get(pair);if(oldTrack!=null)observeUnknown(pair,oldTrack,now,true,true,"AMBIGUOUS_STABLE_OWNER_PAIR");
                     zero++;
                     if(RogTrace.sample(Stage.R02,"AMBIGUOUS_STABLE_PAIR"))RogTrace.detail(Stage.R02,"AMBIGUOUS_STABLE_PAIR","pairCount={} records={}",ownerPairCounts.getOrDefault(scene,0),records.size());
                     if(logCounts[0]++<MAX_LOG_PER_TICK){ if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.warn("[PDD-EPISODE] dimension={} tick={} reason=AMBIGUOUS_STABLE_OWNER_PAIR Q=0",stamp.dimension,stamp.tick); }
@@ -594,7 +598,7 @@ public final class RealFixRuntimeBridge {
                 Tracked trackedPair=priorTracking;
                 if(trackedPair==null && tracked.size()<MAX_TRACKED){trackedPair=new Tracked();tracked.put(pair,trackedPair);}
                 final Tracked t=trackedPair;
-                if(t==null){contacted.add(pair);zero++;continue;}
+                if(t==null){if(RogTrace.rejectEnabled())RogTrace.reject("PAIR_STATE","TRACKED_PAIR_CAPACITY_FULL_Q0");contacted.add(pair);zero++;continue;}
                 boolean fullPairArmed=beforeAudit.phase()==Phase.ARMED&&t.lastSeparatedTick>t.lastSeen;
                 var massSafe=massEpochs.validate(stamp.dimension,stamp.tick,records);
                 // A masked owner COM frame invalidates this Pair's evidence whether or not the poll was capped.
@@ -609,6 +613,7 @@ public final class RealFixRuntimeBridge {
                 final long evidenceTick=resumed!=null?resumed.nativeTick():stamp.tick;
                 if(resumed!=null){
                     sourceComplete=true;
+                    if(RogTrace.rejectEnabled())RogTrace.reject("PLOT_BUDGET","RESUMED");
                     if(RogTrace.eventSlot(Stage.R05,"PENDING_RESUMED"))RogTrace.detail(Stage.R05,"PENDING_RESUMED","pair={}/{} originTick={} nativeTick={} records={} quality={} ageTicks={}",
                             pair.a().stableKey(),pair.b().stableKey(),resumed.originTick(),resumed.nativeTick(),resumed.records().size(),resumed.quality(),now-resumed.originTick());
                 }
@@ -618,6 +623,7 @@ public final class RealFixRuntimeBridge {
                     // region/credit state, and do not let absence imply separation.
                     boolean kept=impactScheduler.defer(resumed!=null?resumed:new PlotImpactScheduler.Pending(pair,now,evidenceTick,evidence,evidencePre,quality));
                     contacted.add(pair);zero++;
+                    if(RogTrace.rejectEnabled())RogTrace.reject("PLOT_BUDGET",kept?"DEFERRED":"PENDING_QUEUE_FULL");
                     if(RogTrace.eventSlot(Stage.R05,kept?"PLOT_BUDGET_DEFER":"PLOT_BUDGET_PENDING_FULL"))RogTrace.detail(Stage.R05,kept?"PLOT_BUDGET_DEFER":"PLOT_BUDGET_PENDING_FULL",
                             "pair={}/{} usedA={} usedB={} maxPerPlot={} pending={} records={} Q=0",pair.a().stableKey(),pair.b().stableKey(),
                             impactScheduler.used(pair.a().stableKey()),impactScheduler.used(pair.b().stableKey()),PlotImpactScheduler.MAX_NEW_IMPACT_PAIRS_PER_PLOT,impactScheduler.pendingCount(),evidence.size());
@@ -631,7 +637,7 @@ public final class RealFixRuntimeBridge {
                             track->gapRequests.add(new GapRequest(pair,track)));
                 }catch(RuntimeException invalid){
                     gapRequests.subList(gapRequestStart,gapRequests.size()).clear();
-                    observeUnknown(pair,t,now,true);
+                    observeUnknown(pair,t,now,true,true,"DCRT_SELECTION_EXCEPTION_"+invalid.getClass().getSimpleName());
                     contacted.add(pair);contactHistory.invalidatePair(pair);zero++;
                     if(logCounts[0]++<MAX_LOG_PER_TICK)log.warn("[PDD-DCRT] region audit failed pair={} reason={} Q=0",pair,invalid.getClass().getSimpleName());
                     continue;
@@ -811,7 +817,7 @@ public final class RealFixRuntimeBridge {
                 if(incomplete) {
                     // Selection already resolved regional UNKNOWNs and any capped
                     // independent gap requests. Do not erase their streak a second time.
-                    observeUnknown(pair,t,now,true,!selection.incompleteObservation());
+                    observeUnknown(pair,t,now,true,!selection.incompleteObservation(),!sourceComplete?"SOURCE_"+quality:"DCRT_"+selection.incompleteCause());
                     var unknownQuality=sourceComplete?NativeObservationQuality.REGION_UNKNOWN:quality;
                     if(RogTrace.stageEnabled(Stage.R05)){
                         var state=new ObservationLogState(unknownQuality,phaseBefore);
@@ -836,8 +842,13 @@ public final class RealFixRuntimeBridge {
                     // requires independently observed prior clearance and a source-
                     // mapped, verified owner-local block. Force is a GAME proxy.
                     var frame=selection.authorized()?new Frame(pair,now,selection.forces(),false,true,a,b,selection.peak()):new Frame(pair,now,group.samples(),false,false,null,null,group.forcePeak());
+                    final Phase creditPhaseBefore=credit.phase(pair);
+                    String creditExplainText=null;
+                    if(RogTrace.rejectEnabled()&&!selection.authorized()){try{creditExplainText=credit.explain(frame);}catch(RuntimeException diagnosticOnly){creditExplainText="explain=FAULT";}}
+                    final String creditExplain=creditExplainText;
                     var result=selection.authorized()?credit.stepRegional(frame):credit.step(frame);
                     authorization=result;
+                    if(RogTrace.rejectEnabled())noteCreditDecision(pair,t,frame,result,creditPhaseBefore,creditExplain,selection,quality,saturatedPoll,fullPairArmed,previousContactTick);
                     RogTrace.episode(result.episodeGeneration());
                     if(RogTrace.stageEnabled(Stage.R05)&&(fullTrace||result.credited()||t.impactTrace.sample(now,result.reason(),VERF_SAMPLE_TICKS)))
                         logImpactContext(pair,group,contactsByPair,pre,stamp.tick,t,boxA,boxB,result.reason().name(),result.issuedQ());
@@ -1374,9 +1385,9 @@ public final class RealFixRuntimeBridge {
             Tracked t=tracked.get(p);
             if(t==null||contacted.contains(p) || t.lastProcessed==now) continue;
             if(currentGeneration(p.dimension(),p.a().stableKey())!=p.a().generation()||currentGeneration(p.dimension(),p.b().stableKey())!=p.b().generation()){
-                observeUnknown(p,t,now,false);contactHistory.invalidatePair(p);continue;
+                observeUnknown(p,t,now,false,true,"OWNER_GENERATION_CHANGED");contactHistory.invalidatePair(p);continue;
             }
-            if(incompleteDimensions.contains(p.dimension())){observeUnknown(p,t,now,false);contactHistory.invalidatePair(p);continue;}
+            if(incompleteDimensions.contains(p.dimension())){observeUnknown(p,t,now,false,true,"INCOMPLETE_DIMENSION_NOT_OBSERVED");contactHistory.invalidatePair(p);continue;}
             boolean capped=cappedDimensions.contains(p.dimension());
             // Do not retain an old ARMED authorization from unobserved capped coverage.
             // Revalidate current geometry independently instead.
@@ -1399,6 +1410,7 @@ public final class RealFixRuntimeBridge {
             boolean definitelySeparate=RealFixBoundsEvidence.separatedForRearm(
                     worldSide,a,b,clearance!=null && clearance.proved());
             t.previousA=a;t.previousB=b;t.lastProcessed=now;
+            if(RogTrace.rejectEnabled())RogTrace.reject("PAIR_GAP",(definitelySeparate?"PROVED":"NOT_PROVED")+(worldSide?(clearance!=null&&clearance.proved()?"|WORLD_CLEARANCE_PROVED":"|WORLD_CLEARANCE_UNPROVED"):"|PLOT_AABB")+(capped?"|CAPPED_DIMENSION":""));
             if(definitelySeparate) {
                 t.regionHistory.fullSeparation(now);
                 t.lastPositiveSeparation=true;
@@ -1431,6 +1443,8 @@ public final class RealFixRuntimeBridge {
                 if(capped){
                     // No positive full gap: revoke the old pair permission, not
                     // the independently evaluated regional certificates below.
+                    // rootFix-rogFix: this revokes ARMED authority of Pairs absent from a capped poll.
+                    noteObservationUnknown(p,t,now,"CAPPED_DIMENSION_ABSENT_NO_FULL_GAP");
                     credit.observeUnknown(p,now);t.lastPositiveSeparation=false;t.lastSeparatedTick=-1;
                     contactHistory.invalidatePair(p);
                 }
@@ -1445,14 +1459,15 @@ public final class RealFixRuntimeBridge {
         for(var request:localGapOrder(gapRequests,now)){
             var t=tracked.get(request.pair());var track=request.track();
             if(t==null||!t.regionHistory.tracks().contains(track)||track.lastSeen==now||track.lastGap==now||track.ambiguousTick==now||track.pendingTick>=0)continue;
-            if(incompleteDimensions.contains(request.pair().dimension())){t.regionHistory.noteObservationIncomplete(track,now);continue;}
-            if(remainingLocalGapChecks[0]<=0||gapGeometryBudget[0]<=0){t.regionHistory.noteObservationIncomplete(track,now);gapDeferred++;continue;}
+            if(incompleteDimensions.contains(request.pair().dimension())){noteLocalGap(request,track,now,"SKIP_INCOMPLETE_DIMENSION",remainingLocalGapChecks[0],gapGeometryBudget[0]);t.regionHistory.noteObservationIncomplete(track,now);continue;}
+            if(remainingLocalGapChecks[0]<=0||gapGeometryBudget[0]<=0){noteLocalGap(request,track,now,remainingLocalGapChecks[0]<=0?"BUDGET_CELLS_EXHAUSTED":"BUDGET_GEOMETRY_EXHAUSTED",remainingLocalGapChecks[0],gapGeometryBudget[0]);t.regionHistory.noteObservationIncomplete(track,now);gapDeferred++;continue;}
             lastLocalGap=request;gapAttempted++;
             RogTrace.context(request.pair().dimension(),-1,null,request.pair());
             int beforeCells=remainingLocalGapChecks[0];int beforeGeometry=gapGeometryBudget[0];
             boolean separated=localRegionGap(server,request.pair(),track,worldBounds,remainingLocalGapChecks,
                     gapCaches.computeIfAbsent(request.pair().dimension(),k->new DcrtLocalGap.CaptureCache(gapGeometryBudget)));
             if(RogTrace.periodic(Stage.R05,"REGION_GAP_COST"))RogTrace.detail(Stage.R05,"REGION_GAP_COST","pair={} region={} priorSamples={} proved={} cellReads={} geometryWork={}",request.pair(),track.id,track.gaps,separated,beforeCells-remainingLocalGapChecks[0],beforeGeometry-gapGeometryBudget[0]);
+            noteLocalGap(request,track,now,separated?"PROVED":"NOT_PROVED:planar="+lastPlanarGapReason+",bilateral="+lastBilateralGapReason,remainingLocalGapChecks[0],gapGeometryBudget[0]);
             if(separated){
                 t.regionHistory.separated(track,now);gapProved++;
             }else t.regionHistory.noteObservationIncomplete(track,now);
@@ -1816,12 +1831,84 @@ public final class RealFixRuntimeBridge {
         for(var parked:peakCollector.due(now,dimension)){
             var sealed=credit.withSealedPeak(parked.decision(),parked.peak());
             var pair=parked.pair();
+            if(RogTrace.rejectEnabled())RogTrace.reject("F_PEAK",sealed.peakForce()>parked.firstPeak()?"RAISED_BY_NEXT_FRAME":parked.laterSamples()>0?"NEXT_FRAME_NOT_HIGHER_KEPT_F0":"NO_NEXT_FRAME_KEPT_F0");
             if(RogTrace.eventSlot(Stage.R06,"F_PEAK_SEALED"))RogTrace.detail(Stage.R06,"F_PEAK_SEALED","pair={}/{} episode={} F0={} laterSamples={} Fevent={} Q0={} Q={} crossOwnerGraph={}",
                     pair.a().stableKey(),pair.b().stableKey(),sealed.episodeGeneration(),parked.firstPeak(),parked.laterSamples(),sealed.peakForce(),
                     parked.decision().issuedQ(),sealed.issuedQ(),crossOwner==null?"NONE":"CURRENT");
             try{parked.seal().seal(sealed,crossOwner);}
             catch(RuntimeException unexpected){log.error("[PDD-F-PEAK] pair={}/{} episode={} status=SEAL_ABORTED",pair.a().stableKey(),pair.b().stableKey(),sealed.episodeGeneration(),unexpected);}
         }
+    }
+    // ---- rootFix-rogFix diagnostics (never read by any authorization) ----
+    private static void logPollComposition(NativeEffectGroups.Batch batch,
+            Map<NativeEffectGroups.RuntimePair,List<NativeCollisionTelemetry.Contact>> contactsByPair,
+            Map<NativeEffectGroups.RuntimePair,RuntimeOwners> resolvedOwners,boolean pollCap,int returned){
+        try{
+        RogTrace.reject("NATIVE_POLL",pollCap?"SATURATED_AT_100":"BELOW_CAP");
+        if(!pollCap)return;
+        var perPair=new ArrayList<Map.Entry<String,Integer>>();int worldPlot=0,plotPlot=0,unresolved=0,worldRecords=0,plotRecords=0;
+        for(var g:batch.groups()){
+            var o=resolvedOwners.get(g.runtimePair());int n=contactsByPair.getOrDefault(g.runtimePair(),List.of()).size();
+            String kind;
+            if(o==null){kind="UNRESOLVED";unresolved++;}
+            else if(o.pair().a().stableKey().startsWith("WORLD:")||o.pair().b().stableKey().startsWith("WORLD:")){kind="WORLD_PLOT";worldPlot++;worldRecords+=n;}
+            else{kind="PLOT_PLOT";plotPlot++;plotRecords+=n;}
+            RogTrace.reject("NATIVE_POLL","CAPPED_POLL_PAIR_"+kind);
+            perPair.add(Map.entry((o==null?"ids="+g.runtimePair():o.pair().a().stableKey()+"/"+o.pair().b().stableKey())+"["+kind+"]",n));
+        }
+        if(plotPlot>0)RogTrace.reject("NATIVE_POLL","CAPPED_POLL_CONTAINS_PLOT_PLOT");
+        if(RogTrace.periodic(Stage.R03,"NATIVE_POLL_COMPOSITION")){
+            perPair.sort((x,y)->Integer.compare(y.getValue(),x.getValue()));
+            RogTrace.detail(Stage.R03,"NATIVE_POLL_COMPOSITION","returned={} pairs={} worldPlotPairs={} plotPlotPairs={} unresolvedPairs={} worldPlotRecords={} plotPlotRecords={} top={} omittedRecords=UNKNOWN authority=NONE",
+                    returned,perPair.size(),worldPlot,plotPlot,unresolved,worldRecords,plotRecords,perPair.subList(0,Math.min(8,perPair.size())));
+        }
+        }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","logPollComposition");}
+    }
+    /** Logged BEFORE the Pair authority is revoked, so previousPhase is the revoked one. */
+    private void noteObservationUnknown(Pair pair,Tracked track,long now,String cause){
+        try{
+        if(!RogTrace.rejectEnabled())return;
+        var before=credit.evidence(pair);
+        RogTrace.reject("OBS_UNKNOWN",cause+"|FROM_"+before.phase());
+        if(RogTrace.periodic(Stage.R02,"OBS_UNKNOWN_ENTER")){
+            int consumed=0;var phases=new java.util.EnumMap<DirectionalContactRegions.Phase,Integer>(DirectionalContactRegions.Phase.class);
+            if(track!=null)for(var r:track.regionHistory.tracks()){phases.merge(r.phase,1,Integer::sum);if(r.consumed)consumed++;}
+            RogTrace.detail(Stage.R02,"OBS_UNKNOWN_ENTER","pair={} cause={} previousPhase={} issuedEpisodes={} episodeGeneration={} separatedSamples={} regionPhases={} consumedRegions={} lastSeen={} lastSeparatedTick={} lastCreditedTick={} serverTick={} recovery=PAIR_{}_POSITIVE_SEPARATION_SAMPLES_OR_REGIONAL_PROOF authority=NONE",
+                    pair,cause,before.phase(),before.episode(),before.episodeGeneration(),before.separatedSamples(),phases,consumed,
+                    track==null?-1:track.lastSeen,track==null?-1:track.lastSeparatedTick,track==null?-1:track.lastCreditedTick,now,credit.settings().separatedFrames());
+        }
+        }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","noteObservationUnknown");}
+    }
+    private void noteCreditDecision(Pair pair,Tracked t,Frame frame,Decision result,Phase before,String explain,DcrtContactBatch selection,
+                                    NativeObservationQuality quality,boolean nativeCap,boolean fullPairArmed,long previousContactTick){
+        try{
+        boolean impact=credit.settings().candidate(frame.forcePeak())>=1;
+        String path=selection.authorized()?"REGIONAL":"ORDINARY";
+        RogTrace.reject("CREDIT",result.reason()+"|"+path+"|FROM_"+before+(impact?"|IMPACT_F":"|LOW_F"));
+        if(!result.credited()&&impact&&RogTrace.periodic(Stage.R02,"CREDIT_REJECT_DETAIL"))
+            RogTrace.detail(Stage.R02,"CREDIT_REJECT_DETAIL","pair={} reason={} path={} phaseBefore={} phaseAfter={} {} dcrt={} quality={} nativeCap={} fullPairArmed={} previousContactTick={} lastSeparatedTick={} lastCreditedTick={} authority=NONE",
+                    pair,result.reason(),path,before,result.phase(),explain==null?"explain=REGIONAL_STEP":explain,selection.verdictSummary(),quality,nativeCap,fullPairArmed,
+                    previousContactTick,t.lastSeparatedTick,t.lastCreditedTick);
+        }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","noteCreditDecision");}
+    }
+    /** Called BEFORE noteObservationIncomplete/separated so the pre-reset streak is visible. */
+    private void noteLocalGap(GapRequest request,DirectionalContactRegions.Track track,long now,String outcome,int cellsLeft,int geometryLeft){
+        try{
+        if(!RogTrace.rejectEnabled())return;
+        boolean proved=outcome.equals("PROVED");
+        boolean streak=track.gaps>0||track.phase==DirectionalContactRegions.Phase.COOLING||track.phase==DirectionalContactRegions.Phase.ARMED;
+        // noteObservationIncomplete keeps a streak only when this same tick already proved a gap.
+        boolean kept=track.lastGap==now&&(track.phase==DirectionalContactRegions.Phase.COOLING||track.phase==DirectionalContactRegions.Phase.ARMED);
+        boolean lost=!proved&&streak&&!kept;
+        track.gapMisses=proved?0:track.gapMisses+1;
+        String head=outcome.startsWith("NOT_PROVED")?"NOT_PROVED":outcome;
+        RogTrace.reject("LOCAL_GAP",head+(lost?(track.phase==DirectionalContactRegions.Phase.ARMED?"|ARMED_LOST":"|STREAK_LOST"):"")+(track.consumed?"|CONSUMED_REGION":""));
+        if(outcome.startsWith("NOT_PROVED")){RogTrace.reject("LOCAL_GAP_PLANAR",lastPlanarGapReason);RogTrace.reject("LOCAL_GAP_BILATERAL",lastBilateralGapReason);}
+        if(lost&&RogTrace.periodic(Stage.R02,"LOCAL_GAP_STREAK_LOST"))
+            RogTrace.detail(Stage.R02,"LOCAL_GAP_STREAK_LOST","pair={} region={} outcome={} phase={} gaps={} lastGap={} consumed={} consecutiveMisses={} lastSeen={} lastCredit={} cellsLeft={} geometryLeft={} effect={} authority=NONE",
+                    request.pair(),track.id,outcome,track.phase,track.gaps,track.lastGap,track.consumed,track.gapMisses,track.lastSeen,track.lastCredit,cellsLeft,geometryLeft,
+                    track.phase==DirectionalContactRegions.Phase.ARMED?"ARMED_REGION_RETURNS_TO_UNKNOWN":"GAP_STREAK_RESET_TO_0");
+        }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","noteLocalGap");}
     }
     private void invalidateOwner(String owner) {
         // Old owner-generation credits must never authorize a recycled body ID.
@@ -2124,9 +2211,13 @@ public final class RealFixRuntimeBridge {
         }catch(RuntimeException|LinkageError ignored){/* sealed credit must survive diagnostic failure */}
     }
     private void observeUnknown(Pair pair,Tracked track,long now,boolean observedNative){
-        observeUnknown(pair,track,now,observedNative,true);
+        observeUnknown(pair,track,now,observedNative,true,"UNSPECIFIED");
     }
     private void observeUnknown(Pair pair,Tracked track,long now,boolean observedNative,boolean invalidateRegions){
+        observeUnknown(pair,track,now,observedNative,invalidateRegions,"UNSPECIFIED");
+    }
+    private void observeUnknown(Pair pair,Tracked track,long now,boolean observedNative,boolean invalidateRegions,String cause){
+        noteObservationUnknown(pair,track,now,cause+(invalidateRegions?"":"|REGIONS_KEPT"));
         if(invalidateRegions)track.regionHistory.incomplete(now);
         if(observedNative)track.lastSeen=now;
         track.lastUnknownTick=now;track.lastProcessed=now;
@@ -2136,8 +2227,9 @@ public final class RealFixRuntimeBridge {
     }
     private boolean localRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.Track track,
                                           Map<String,Map<String,LivePlot>> bounds,int[] budget,DcrtLocalGap.CaptureCache shared){
+        lastPlanarGapReason="NOT_RUN";lastBilateralGapReason="NOT_RUN";
         if(currentGeneration(pair.dimension(),pair.a().stableKey())!=pair.a().generation()
-                ||currentGeneration(pair.dimension(),pair.b().stableKey())!=pair.b().generation())return false;
+                ||currentGeneration(pair.dimension(),pair.b().stableKey())!=pair.b().generation()){lastPlanarGapReason=lastBilateralGapReason="OWNER_GENERATION_CHANGED";return false;}
         return regionalGap(()->planarRegionGap(server,pair,track.footprint,bounds,budget),
                 ()->bilateralRegionGap(server,pair,track,bounds,budget,shared));
     }
@@ -2146,18 +2238,24 @@ public final class RealFixRuntimeBridge {
     }
     private boolean bilateralRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.Track track,
                                        Map<String,Map<String,LivePlot>> bounds,int[] budget,DcrtLocalGap.CaptureCache shared){
-            if(track.surface==null||track.probe==null||track.probe.uniform()==null||budget[0]<=0)return false;
+            // Same order as the former single condition; each exit only names its reason.
+            if(track.surface==null){lastBilateralGapReason="NO_SURFACE";return false;}
+            if(track.probe==null){lastBilateralGapReason="NO_PROBE";return false;}
+            if(track.probe.uniform()==null){lastBilateralGapReason="PROBE_POSE_NOT_UNIFORM";return false;}
+            if(budget[0]<=0){lastBilateralGapReason="BUDGET_ZERO";return false;}
             var live=bounds.getOrDefault(pair.dimension(),Map.of());
             var pa=pair.a().stableKey().startsWith("WORLD:")?DcrtLocalGap.WORLD:live.containsKey(pair.a().stableKey())?live.get(pair.a().stableKey()).pose():null;
             var pb=pair.b().stableKey().startsWith("WORLD:")?DcrtLocalGap.WORLD:live.containsKey(pair.b().stableKey())?live.get(pair.b().stableKey()).pose():null;
             var prior=track.probe.uniform();
-            if(!DcrtLocalGap.compatible(pa,prior.pa())||!DcrtLocalGap.compatible(pb,prior.pb()))return false;
+            if(!DcrtLocalGap.compatible(pa,prior.pa())){lastBilateralGapReason=pa==null?"LIVE_POSE_A_MISSING":"POSE_A_INCOMPATIBLE_WITH_CONTACT_SAMPLE";return false;}
+            if(!DcrtLocalGap.compatible(pb,prior.pb())){lastBilateralGapReason=pb==null?"LIVE_POSE_B_MISSING":"POSE_B_INCOMPATIBLE_WITH_CONTACT_SAMPLE";return false;}
             var cache=new OwnerResolver.NativeAuditBatch(server,pair.dimension());
             var result=DcrtLocalGap.prove(track.surface,pa,pb,(owner,pos)->{
                 var c=cache.inspectCell(owner,pos).result();
                 if(!c.verified())return OwnerResolver.knownNoShape(c)?new DcrtLocalGap.Cell(null,List.of()):null;
                 var k=c.key();return new DcrtLocalGap.Cell(new Target(owner,k.x()+","+k.y()+","+k.z(),k.fingerprint()),cache.boxes(owner,pos));
             },budget,shared);
+            lastBilateralGapReason=result.name();
             if(RogTrace.stageEnabled(Stage.R05)){
                 String reason="DCRT_LOCAL_GAP_"+result.name();
                 boolean selected=result==DcrtLocalGap.Result.PROVED?RogTrace.evidenceSlot(Stage.R05,reason):RogTrace.periodic(Stage.R05,reason);
@@ -2167,19 +2265,22 @@ public final class RealFixRuntimeBridge {
     }
     private boolean planarRegionGap(MinecraftServer server,Pair pair,DirectionalContactRegions.WorldFootprint f,
                                     Map<String,Map<String,LivePlot>> bounds,int[] budget){
-        if(f==null)return false;
+        if(f==null){lastPlanarGapReason="NO_PLANAR_WORLD_FOOTPRINT";return false;}
         String other=f.owner().equals(pair.a().stableKey())?pair.b().stableKey():pair.a().stableKey();
         var plot=bounds.getOrDefault(pair.dimension(),Map.of()).get(other);
-        if(plot==null||!DcrtContactBatch.positiveWorldGap(f,plot.bounds())||budget[0]<f.targets().size())return false;
+        if(plot==null){lastPlanarGapReason="PLOT_BOUNDS_MISSING";return false;}
+        if(!DcrtContactBatch.positiveWorldGap(f,plot.bounds())){lastPlanarGapReason="PLOT_AABB_NOT_CLEAR_0.25";return false;}
+        if(budget[0]<f.targets().size()){lastPlanarGapReason="BUDGET_BELOW_FOOTPRINT";return false;}
         for(var target:f.targets()){
             budget[0]--;
             try{
-                var xyz=target.localBlock().split(",",-1);if(xyz.length!=3)return false;
+                var xyz=target.localBlock().split(",",-1);if(xyz.length!=3){lastPlanarGapReason="TARGET_KEY_MALFORMED";return false;}
                 var pos=new BlockPos(Integer.parseInt(xyz[0]),Integer.parseInt(xyz[1]),Integer.parseInt(xyz[2]));
                 var checked=OwnerResolver.auditNative(server,pair.dimension(),f.owner(),pos,null);
-                if(!checked.verified()||!checked.fullWorldCollisionCube()||!target.fingerprint().equals(checked.key().fingerprint()))return false;
-            }catch(RuntimeException invalid){return false;}
+                if(!checked.verified()||!checked.fullWorldCollisionCube()||!target.fingerprint().equals(checked.key().fingerprint())){lastPlanarGapReason="FOOTPRINT_BLOCK_CHANGED_OR_NOT_FULL_CUBE";return false;}
+            }catch(RuntimeException invalid){lastPlanarGapReason="EXCEPTION_"+invalid.getClass().getSimpleName();return false;}
         }
+        lastPlanarGapReason="PROVED";
         return true;
     }
     private static Box box(MinecraftServer server,String owner,Target target,String dimension,

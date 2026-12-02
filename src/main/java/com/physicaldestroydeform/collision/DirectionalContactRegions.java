@@ -23,6 +23,8 @@ final class DirectionalContactRegions {
         long pendingTick=-1;
         long lastSeen=-1,lastGap=-1,lastCredit=-1,ambiguousTick=-1;
         int gaps;
+        /** rootFix-rogFix diagnostics only: consecutive unproved local-gap attempts. */
+        int gapMisses;
         WorldFootprint footprint;
         DcrtSpatialFootprint.Probe probe;
         DcrtSpatialFootprint.Surface surface;

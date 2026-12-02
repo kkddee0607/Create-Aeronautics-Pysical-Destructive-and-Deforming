@@ -46,6 +46,16 @@ final class DcrtContactBatch {
     boolean authorized(){return !parts.isEmpty()&&direct.verified();}
     boolean secondarySafe(){return secondarySafe;}
     boolean incompleteObservation(){return incompleteObservation;}
+    /** rootFix-rogFix diagnostics: why the whole Pair became UNKNOWN (null when it did not). */
+    private String incompleteCause;
+    String incompleteCause(){return incompleteCause;}
+    /** rootFix-rogFix diagnostics: per-region outcome counts of this selection. */
+    private Map<String,Integer> verdicts=Map.of();
+    Map<String,Integer> verdicts(){return verdicts;}
+    String verdictSummary(){
+        if(incompleteCause!=null)return "INCOMPLETE:"+incompleteCause;
+        return verdicts.isEmpty()?"NO_REGION":verdicts.toString();
+    }
     void reserve(DirectionalContactRegions history,long tick){
         if(pendingHistory!=null)throw new IllegalStateException("batch already reserved");
         // Register before the loop so a partial reservation is also resolved by the caller.
@@ -116,11 +126,14 @@ final class DcrtContactBatch {
         void add(Contact c,DcrtSpatialFootprint.Sample s){records.add(c);samples.add(s);}
     }
     private record Cluster(DirectionalContactRegions.Direction direction,List<Route> routes) {}
-    private static DcrtContactBatch incomplete(DirectionalContactRegions history,long now,List<Contact> records){
-        history.incomplete(now);return incompleteResult(records);
+    private static DcrtContactBatch incomplete(DirectionalContactRegions history,long now,List<Contact> records,String cause){
+        history.incomplete(now);return incompleteResult(records,cause);
     }
-    private static DcrtContactBatch incompleteResult(List<Contact> records){
-        var result=new DcrtContactBatch(List.of(),false,0,records.size(),records.size(),peakOf(records));result.incompleteObservation=true;return result;
+    private static DcrtContactBatch incompleteResult(List<Contact> records,String cause){
+        var result=new DcrtContactBatch(List.of(),false,0,records.size(),records.size(),peakOf(records));result.incompleteObservation=true;
+        result.incompleteCause=cause==null?"UNSPECIFIED":cause;
+        if(RogTrace.rejectEnabled())RogTrace.reject("DCRT_INCOMPLETE",result.incompleteCause);
+        return result;
     }
     /** IDS 1.0.11 IPC admission of the records one Pair actually received. */
     enum Admission { ADMIT, NO_PAIR_EVIDENCE, EMPTY, TOO_MANY_WITNESSES }
@@ -171,8 +184,12 @@ final class DcrtContactBatch {
         boolean nativeCap=input!=null&&input.stream().anyMatch(Contact::capSaturated);
         if(admission!=Admission.ADMIT){
             if(RogTrace.periodic(Stage.R05,"DCRT_BUDGET"))RogTrace.detail(Stage.R05,"DCRT_BUDGET","records={} admission={} nativeCap={} reason=UNKNOWN_SOURCE_NO_DIRECT_GRANT",input==null?0:input.size(),admission,nativeCap);
-            return incomplete(history,now,input==null?List.of():input);
+            return incomplete(history,now,input==null?List.of():input,"ADMISSION_"+admission);
         }
+        // rootFix-rogFix: diagnostics only. Never read by any authorization below.
+        final boolean diag=RogTrace.rejectEnabled();
+        final var verdicts=new LinkedHashMap<String,Integer>();
+        final Consumer<String> verdict=v->{try{verdicts.merge(v,1,Integer::sum);if(diag)RogTrace.reject("REGION",v);}catch(RuntimeException diagnosticOnly){/* never authority */}};
         if(nativeCap&&RogTrace.periodic(Stage.R05,"IPC_CAPPED_PAIR_ADMITTED"))RogTrace.detail(Stage.R05,"IPC_CAPPED_PAIR_ADMITTED","records={} omittedRecords=UNKNOWN authority=RETURNED_RECORDS_ONLY coverageComplete=false",input.size());
         var proofs=new HashMap<NormalKey,NativeEffectDirection.Result>();
         var usable=new ArrayList<Contact>(input.size());
@@ -186,15 +203,24 @@ final class DcrtContactBatch {
                 // IPC: one unverifiable record is excluded on its own. It is
                 // evidence neither of contact nor of separation for any region.
                 invalidWitnesses++;
-                if(RogTrace.evidenceSlot(Stage.R05,"DCRT_INVALID_WITNESS"))RogTrace.detail(Stage.R05,"DCRT_INVALID_WITNESS","reason={} nativeRecords={} policy=RECORD_EXCLUDED",sample==null?"OWNER_FRAME_INVALID":"NORMAL_UNVERIFIED",input.size());
+                String why=sample==null?"OWNER_FRAME_INVALID":n.reason();
+                if(diag)try{
+                    RogTrace.reject("NORMAL",why);
+                    if(RogTrace.evidenceSlot(Stage.R03,"NORMAL_REJECT_DETAIL"))RogTrace.detail(Stage.R03,"NORMAL_REJECT_DETAIL",
+                            "pair={} idA={} idB={} F={} candidateQ={} recordTick={} frameA={} frameB={} capSaturated={} {} authority=NONE",
+                            pair,c.idA(),c.idB(),c.rawImpactScalar(),settings.candidate(c.rawImpactScalar()),c.serverTick(),c.frameA()!=null,c.frameB()!=null,c.capSaturated(),
+                            sample==null?"reason=OWNER_FRAME_INVALID sourceSideA="+SableConsumerTargets.sourceSide(pair.a().stableKey(),c,pair.dimension())+" sourceSideB="+SableConsumerTargets.sourceSide(pair.b().stableKey(),c,pair.dimension())
+                                    :NativeEffectDirection.diagnose(pair,List.of(c),pre));
+                }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","NORMAL_DETAIL");}
+                if(RogTrace.evidenceSlot(Stage.R05,"DCRT_INVALID_WITNESS"))RogTrace.detail(Stage.R05,"DCRT_INVALID_WITNESS","reason={} nativeRecords={} policy=RECORD_EXCLUDED",sample==null?"OWNER_FRAME_INVALID":"NORMAL_UNVERIFIED:"+why,input.size());
                 continue;
             }
             usable.add(c);samples.add(sample);normals.add(new DirectionalContactRegions.Direction(n.forOwner(pair.a().stableKey()).inward(),n.forOwner(pair.b().stableKey()).inward()));
         }
-        if(usable.isEmpty())return incomplete(history,now,input);
+        if(usable.isEmpty())return incomplete(history,now,input,"ALL_RECORDS_UNVERIFIABLE");
         final List<Contact> records=List.copyOf(usable);
         var groups=DirectionalContactRegions.cluster(normals);
-        if(groups.isEmpty())return incomplete(history,now,records);
+        if(groups.isEmpty())return incomplete(history,now,records,"DIRECTION_CLUSTER_LIMIT");
         if(fullPairArmed)history.resetForFullPair();
         var previous=List.copyOf(history.tracks());
         var clusters=new ArrayList<Cluster>();
@@ -206,7 +232,7 @@ final class DcrtContactBatch {
         for(var indices:groups){
             var group=indices.stream().map(records::get).toList();
             var normal=NativeEffectDirection.verify(pair,group,pre);
-            if(normal.owners().size()!=2)return incomplete(history,now,records);
+            if(normal.owners().size()!=2)return incomplete(history,now,records,"GROUP_NORMAL_UNVERIFIED");
             var direction=new DirectionalContactRegions.Direction(normal.forOwner(pair.a().stableKey()).inward(),normal.forOwner(pair.b().stableKey()).inward());
             var prior=previous.stream().filter(t->history.directionMatches(t,direction)).toList();
             var matched=new LinkedHashMap<DirectionalContactRegions.Track,Route>();
@@ -218,9 +244,9 @@ final class DcrtContactBatch {
                     // Unverified/old footprint is not proof of disjointness.
                     if(relation!=DcrtSpatialFootprint.Relation.DISJOINT||t.lastSeen!=now-1&&t.phase!=DirectionalContactRegions.Phase.ARMED)possible.add(t);
                 }
-                if(spatialWork.exhausted())return incomplete(history,now,records);
+                if(spatialWork.exhausted())return incomplete(history,now,records,"ROUTING_WORK_EXHAUSTED");
                 if(possible.size()>1){
-                    anyUnknown=true;
+                    anyUnknown=true;verdict.accept("ROUTE_AMBIGUOUS_MULTIPLE_PRIOR_REGIONS");
                     for(var t:possible){t.ambiguousTick=now;history.unknown(t,now);}
                     continue;
                 }
@@ -231,6 +257,7 @@ final class DcrtContactBatch {
             for(var r:routes){
                 if(used.putIfAbsent(r.track,r)!=null||!history.touch(r.track,now,fullPairArmed)){
                     r.track.ambiguousTick=now;history.unknown(r.track,now);anyUnknown=true;
+                    verdict.accept(r.track.pendingTick>=0?"ROUTE_REGION_RESERVED_UNSEALED":"ROUTE_TOUCH_CONFLICT");
                 }
                 if(!footprintStillCompatible(r.track,pair,r.records))r.track.footprint=null;
             }
@@ -238,7 +265,7 @@ final class DcrtContactBatch {
                 // Provisional components can only split authority after actual
                 // shape proof. Sparse anchors of one surface remain together.
                 var components=DcrtSpatialFootprint.components(fresh.samples);
-                if(components.isEmpty())return incomplete(history,now,records);
+                if(components.isEmpty())return incomplete(history,now,records,"COMPONENTS_UNRESOLVED");
                 if(components.size()>DirectionalContactRegions.MAX_TRACKS)routes.add(fresh);
                 else for(var component:components){var r=new Route(null,prior);for(int i:component)r.add(fresh.records.get(i),fresh.samples.get(i));routes.add(r);}
             }
@@ -247,6 +274,21 @@ final class DcrtContactBatch {
         var closing=new HashMap<NormalKey,Double>();
         var eligibleApproach=new HashSet<Contact>();
         for(var c:records){var key=NormalKey.of(c);double v=closing.computeIfAbsent(key,k->NativeApproachEvidence.earliestClosing(pair,pre,proofs.get(k),tick));if(NativeApproachEvidence.regionApproach(v))eligibleApproach.add(c);}
+        if(diag)try{
+            var closingDetails=new HashMap<NormalKey,NativeApproachEvidence.ClosingDetail>();
+            Contact strongest=null;
+            for(var c:records){
+                var d=closingDetails.computeIfAbsent(NormalKey.of(c),k->NativeApproachEvidence.diagnose(pair,pre,proofs.get(k),tick,null));
+                RogTrace.reject("APPROACH",d.bucket());
+                if(!eligibleApproach.contains(c)&&(strongest==null||c.rawImpactScalar()>strongest.rawImpactScalar()))strongest=c;
+            }
+            if(strongest!=null&&settings.candidate(strongest.rawImpactScalar())>=1&&RogTrace.periodic(Stage.R05,"APPROACH_DETAIL")){
+                var d=NativeApproachEvidence.diagnose(pair,pre,proofs.get(NormalKey.of(strongest)),tick,strongest);
+                RogTrace.detail(Stage.R05,"APPROACH_DETAIL","records={} approaching={} strongestRejectedF={} candidateQ={} cause={} bucket={} closing={} threshold={} pointClosingUnverifiedOmega={} vA={} vB={} worldNormalA={} preEpoch={} preFramesForTick={} recordTick={} capSaturated={} source=EARLIEST_PRE_LINEAR authority=NONE",
+                        records.size(),eligibleApproach.size(),strongest.rawImpactScalar(),settings.candidate(strongest.rawImpactScalar()),d.cause(),d.bucket(),d.closing(),NativeApproachEvidence.minClosingSpeed(),
+                        d.pointClosing(),d.va(),d.vb(),d.worldNormal(),d.preEpoch(),d.preFramesForTick(),strongest.serverTick(),strongest.capSaturated());
+            }
+        }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","APPROACH_DETAIL");}
         if(RogTrace.evidenceSlot(Stage.R05,"DCRT_CLOSING_SUMMARY")){
             double min=Double.POSITIVE_INFINITY,max=Double.NEGATIVE_INFINITY;int invalid=0,low=0;
             for(var c:records){double v=closing.get(NormalKey.of(c));if(!Double.isFinite(v))invalid++;else{min=Math.min(min,v);max=Math.max(max,v);if(!NativeApproachEvidence.regionApproach(v))low++;}}
@@ -276,12 +318,17 @@ final class DcrtContactBatch {
                 var face=prepared==null?null:surface(pair,r.records,prepared.auditBatch(),spatialWork);
                 // New same-direction region needs actual bilateral disconnection
                 // from old, still valid shapes. Unknown is never a new track.
-                boolean independent=true;
+                boolean independent=true;String notIndependent=null;
                 for(var old:r.prior){
-                    if(face==null||old.surface==null||!prepared.revalidateSpatial(old.surface,budget)||!prepared.disconnected(old.surface,face,budget,spatialWork)){independent=false;break;}
+                    // Same short-circuit order and budget charges as the original single condition.
+                    if(face==null)notIndependent="NO_CURRENT_SURFACE";
+                    else if(old.surface==null)notIndependent="PRIOR_SURFACE_MISSING";
+                    else if(!prepared.revalidateSpatial(old.surface,budget))notIndependent="PRIOR_SURFACE_REVALIDATE_FAILED";
+                    else if(!prepared.disconnected(old.surface,face,budget,spatialWork))notIndependent="NOT_DISCONNECTED_FROM_PRIOR";
+                    if(notIndependent!=null){independent=false;break;}
                 }
                 if(!independent){
-                    anyUnknown=true;
+                    anyUnknown=true;verdict.accept("NEW_REGION_"+notIndependent+(r.prior.size()>1?"_MULTI_PRIOR":""));
                     if(r.prior.size()==1&&r.prior.getFirst().ambiguousTick!=now){
                         var old=r.prior.getFirst();var route=used.get(old);
                         if(route==null&&history.touch(old,now,false)){
@@ -305,16 +352,18 @@ final class DcrtContactBatch {
                     for(int i=1;i<joins.size();i++){var other=joins.get(i);merge.records.addAll(other.records);merge.samples.addAll(other.samples);other.unknown=true;fresh.remove(other);}
                 }
             }
-            if(spatialWork.exhausted())return incomplete(history,now,records);
+            if(spatialWork.exhausted())return incomplete(history,now,records,"INDEPENDENCE_WORK_EXHAUSTED");
             for(var r:fresh){
                 r.track=history.newTrack(cluster.direction,now,fullPairArmed);
-                if(r.track==null)return incomplete(history,now,records);
+                if(r.track==null)return incomplete(history,now,records,"REGION_TRACK_CAPACITY");
             }
             var eligible=new ArrayList<Contact>();var tracks=new ArrayList<DirectionalContactRegions.Track>();
             var coverage=new LinkedHashMap<Contact,Long>();
             for(var r:routes){
                 var track=r.track;
-                if(r.unknown||track==null||track.ambiguousTick==now){anyUnknown|=track==null&&!r.unknown||track!=null&&track.ambiguousTick==now;restingOnly=false;continue;}
+                if(r.unknown||track==null||track.ambiguousTick==now){
+                    verdict.accept(track!=null&&track.ambiguousTick==now?"REGION_AMBIGUOUS_THIS_TICK":r.unknown?"FRAGMENT_MERGED_OR_UNRESOLVED":"NO_REGION_TRACK");
+                    anyUnknown|=track==null&&!r.unknown||track!=null&&track.ambiguousTick==now;restingOnly=false;continue;}
                 // Preserve the previous certificate before updating the current footprint.
                 // Only an immediately preceding two-sample gap, a matching bilateral
                 // witness and a revalidated old shape can avoid repeating a PRE gap test.
@@ -323,7 +372,7 @@ final class DcrtContactBatch {
                     for(int i=0;i<r.records.size();i++){
                         var c=r.records.get(i);
                         if(!eligibleApproach.contains(c))continue;
-                        if(!spatialWork.charge(track.surface.pairs().size()+1))return incomplete(history,now,records);
+                        if(!spatialWork.charge(track.surface.pairs().size()+1))return incomplete(history,now,records,"REARM_WORK_EXHAUSTED");
                         if(rearmedWitness(track,now,r.samples.get(i)))reentry.add(c);
                     }
                     if(!reentry.isEmpty()&&!prepared.revalidateSpatial(track.surface,budget))reentry.clear();
@@ -336,12 +385,17 @@ final class DcrtContactBatch {
                 if(!track.observed||track.phase!=DirectionalContactRegions.Phase.ACTIVE_SPENT&&track.phase!=DirectionalContactRegions.Phase.OBSERVED_UNSPENT)restingOnly=false;
                 var approaching=r.records.stream().filter(eligibleApproach::contains).toList();
                 boolean candidate=!r.withhold&&prepared!=null&&history.eligible(track,true,fullPairArmed)&&!approaching.isEmpty()&&settings.candidate(peakOf(approaching))>=1;
+                if(!candidate)verdict.accept(regionVerdict(r.withhold,prepared!=null,history.eligible(track,true,fullPairArmed),track,
+                        !approaching.isEmpty(),r.records.stream().anyMatch(c->settings.candidate(c.rawImpactScalar())>=1)));
                 List<Contact> proved=List.of();boolean retryable=false;
                 if(candidate){
                     restingOnly=false;
-                    var proof=fullPairArmed?new GapProof(approaching,false):provedRecords(pair,approaching,pre,proofs,prepared,reentry);
+                    var proof=fullPairArmed?new GapProof(approaching,false):provedRecords(pair,approaching,pre,proofs,prepared,reentry,track.id);
                     proved=proof.records;retryable=proof.retryable;
+                    boolean provedBelowQ=!proved.isEmpty()&&settings.candidate(peakOf(proved))<1;
                     if(settings.candidate(peakOf(proved))<1)proved=List.of();
+                    verdict.accept(!proved.isEmpty()?(fullPairArmed?"CANDIDATE_FULL_PAIR_ARMED":"CANDIDATE_PROVED")
+                            :provedBelowQ?"CANDIDATE_PROVED_BELOW_Q":"CANDIDATE_PRE_GAP_UNPROVED"+(retryable?"_RETRYABLE":""));
                     if(!proved.isEmpty()){
                         eligible.addAll(proved);tracks.add(track);
                         for(var c:proved)coverage.put(c,track.id);
@@ -373,20 +427,38 @@ final class DcrtContactBatch {
                         track.footprint=tracks.size()==1?footprint(pair,own,normal,selected.direct):null;
                     }
                     accepted.add(new Part(new Candidate(List.copyOf(tracks),List.copyOf(eligible),normal,NativeApproachEvidence.earliestClosing(pair,pre,normal,tick)),td,selected,audited));admitted.addAll(eligible);
-                }
+                    verdict.accept("ACCEPTED");
+                }else verdict.accept(!audited.verified()?"ACCEPT_TARGET_AUDIT_UNVERIFIED_"+selected.direct.status():"ACCEPT_UNION_NORMAL_UNVERIFIED_"+normal.reason());
             }
         }
-        if(spatialWork.exhausted())return incomplete(history,now,records);
+        if(spatialWork.exhausted())return incomplete(history,now,records,"AUDIT_WORK_EXHAUSTED");
         // IPC: an ambiguous region withholds only itself (its tracks are already
         // UNKNOWN). Independently proved regions of the same Pair stay eligible.
+        int beforeAmbiguityFilter=accepted.size();
         if(accepted.removeIf(p->p.candidate.tracks.stream().anyMatch(t->t.ambiguousTick==now))){
+            for(int i=accepted.size();i<beforeAmbiguityFilter;i++)verdict.accept("ACCEPTED_THEN_AMBIGUOUS_WITHHELD");
             anyUnknown=true;admitted.clear();for(var p:accepted)admitted.addAll(p.candidate.records);
             if(RogTrace.periodic(Stage.R05,"DCRT_AMBIGUOUS_REGION_WITHHELD"))RogTrace.detail(Stage.R05,"DCRT_AMBIGUOUS_REGION_WITHHELD","remainingRegions={} policy=REGION_ONLY",accepted.size());
         }
         requestUnobservedGaps(history,now,requestLocalGap);
         int excluded=0;double excludedPeak=0;for(var c:records)if(!admitted.contains(c)){excluded++;excludedPeak=Math.max(excludedPeak,c.rawImpactScalar());}
         if(!accepted.isEmpty()&&RogTrace.eventSlot(Stage.R05,"DCRT_EXCLUDED_SUPPORT"))RogTrace.detail(Stage.R05,"DCRT_EXCLUDED_SUPPORT","observedRegions={} approvedRegions={} excludedRecords={} excludedPeak={} unknown={}",groups.size(),accepted.size(),excluded,excludedPeak,anyUnknown);
-        return new DcrtContactBatch(accepted,restingOnly&&!anyUnknown,groups.size(),excluded,anyUnknown?excluded:0,excludedPeak);
+        var result=new DcrtContactBatch(accepted,restingOnly&&!anyUnknown,groups.size(),excluded,anyUnknown?excluded:0,excludedPeak);
+        result.verdicts=java.util.Collections.unmodifiableMap(verdicts);
+        return result;
+    }
+    /** rootFix-rogFix: the first failing term of the candidate conjunction, in source
+     * order, plus whether the region was approaching and carried impact-size F. */
+    static String regionVerdict(boolean withhold,boolean audited,boolean eligible,DirectionalContactRegions.Track track,
+                                boolean approaching,boolean impactF){
+        String why;
+        if(withhold)why="WITHHELD_SAME_DIRECTION_UNPROVEN";
+        else if(!audited)why="NO_SHAPE_AUDIT";
+        else if(!eligible)why="NOT_ELIGIBLE_"+(track==null?"NO_TRACK":track.phase+(track.consumed?"_CONSUMED":"")+(track.retry?"_RETRY":"")+(track.pendingTick>=0?"_PENDING":""));
+        else if(!approaching)why="NOT_APPROACHING";
+        else why="APPROACH_BELOW_Q";
+        if(!why.equals("NOT_APPROACHING")&&!why.equals("APPROACH_BELOW_Q"))why+=approaching?"|APPROACHING":"|NOT_APPROACHING";
+        return why+(impactF?"|IMPACT_F":"|LOW_F");
     }
     /** A different region's ambiguity cannot refute a fresh geometric gap.
      * Ambiguous tracks themselves remain UNKNOWN; the request supplies no authority. */
@@ -449,14 +521,17 @@ final class DcrtContactBatch {
      * complete-input gate is applied before this method, never bypassed here. */
     private record GapProof(List<Contact> records,boolean retryable) {}
     private static GapProof provedRecords(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
-                          Map<NormalKey,NativeEffectDirection.Result> normals,SableContactRegions.Prepared prepared,Set<Contact> reentry){
+                          Map<NormalKey,NativeEffectDirection.Result> normals,SableContactRegions.Prepared prepared,Set<Contact> reentry,long region){
+        final boolean diag=RogTrace.rejectEnabled();
         if(prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NONE
                 &&prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NO_VERIFIED_REGION){
+            if(diag)RogTrace.reject("PRE_GAP","AUDIT_UNPROVED:"+prepared.direct.trace().failure());
             if(RogTrace.evidenceSlot(Stage.R05,"DCRT_WITNESS_PROOF"))RogTrace.detail(Stage.R05,"DCRT_WITNESS_PROOF","records={} eligible=0 reason=AUDIT_UNPROVED failure={}",records.size(),prepared.direct.trace().failure());
             return new GapProof(List.of(),true);
         }
         var first=NativeApproachEvidence.earliest(pair,pre,records.getFirst().serverTick());
         if(first==null){
+            if(diag)RogTrace.reject("PRE_GAP","PRE_FRAME_MISSING");
             if(RogTrace.evidenceSlot(Stage.R05,"DCRT_WITNESS_PROOF"))RogTrace.detail(Stage.R05,"DCRT_WITNESS_PROOF","records={} eligible=0 reason=PRE_FRAME_MISSING",records.size());
             return new GapProof(List.of(),false);
         }
@@ -464,11 +539,25 @@ final class DcrtContactBatch {
         var counts=RogTrace.stageEnabled(Stage.R05)?new EnumMap<GapStatus,Integer>(GapStatus.class):null;
         for(var record:records){
             var normal=normals.get(NormalKey.of(record));
-            var status=preGapStatus(pair,record,first,normal,prepared.auditBatch(),reentry.contains(record));
+            var detail=preGap(pair,record,first,normal,prepared.auditBatch(),reentry.contains(record));
+            var status=detail.status();
+            double closing=Double.NaN;
             if(status==GapStatus.PROVED){
-                double closing=NativeApproachEvidence.earliestClosing(pair,pre,normal,record.serverTick());
+                closing=NativeApproachEvidence.earliestClosing(pair,pre,normal,record.serverTick());
                 if(!NativeApproachEvidence.regionApproach(closing))status=Double.isFinite(closing)?GapStatus.SUPPORT_CONTACT:GapStatus.APPROACH_UNPROVED;
             }
+            if(diag&&status!=GapStatus.PROVED)try{
+                // earliestClosing is pure; recomputed here only for the diagnostic line.
+                if(!Double.isFinite(closing))closing=NativeApproachEvidence.earliestClosing(pair,pre,normal,record.serverTick());
+                boolean approachingNow=NativeApproachEvidence.regionApproach(closing);
+                RogTrace.reject("PRE_GAP",status+":"+detail.cause()+(approachingNow?":APPROACHING":""));
+                if(RogTrace.evidenceSlot(Stage.R05,"PRE_GAP_DETAIL"))RogTrace.detail(Stage.R05,"PRE_GAP_DETAIL",
+                        "region={} status={} cause={} minA={} maxB={} gap={} requiredGap>{} gapBucket={} witnessesA={} witnessesB={} closing={} closingThreshold={} F={} recordTick={} preEpoch={} preTick={} sameCapture={} priorRegionalGap={} capSaturated={} authority=NONE",
+                        region,status,detail.cause(),detail.minA(),detail.maxB(),detail.gap(),RealFixBoundsEvidence.APPROACH_DELTA,gapBucket(detail.gap()),
+                        detail.witnessesA(),detail.witnessesB(),closing,NativeApproachEvidence.minClosingSpeed(),record.rawImpactScalar(),record.serverTick(),
+                        first.epoch(),first.serverTick(),!record.runtimeStamp().known()||record.runtimeStamp().sameCapture(first.runtimeStamp()),
+                        reentry.contains(record),record.capSaturated());
+            }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","PRE_GAP_DETAIL");}
             // Invalid capture/pose affects temporal completeness, not just the
             // material identity of one record. Fail the whole region closed.
             if(status==GapStatus.INVALID_CAPTURE||status==GapStatus.INVALID_POSE||status==GapStatus.AUDIT_BUDGET_EXHAUSTED){
@@ -483,31 +572,53 @@ final class DcrtContactBatch {
         if(counts!=null&&RogTrace.evidenceSlot(Stage.R05,"DCRT_WITNESS_PROOF"))RogTrace.detail(Stage.R05,"DCRT_WITNESS_PROOF","records={} eligible={} outcomes={}",records.size(),accepted.size(),counts);
         return new GapProof(List.copyOf(accepted),retryable);
     }
-    private static GapStatus preGapStatus(Pair pair,Contact record,CollisionFrame.Snapshot first,
+    /** rootFix-rogFix: the PRE gap decision plus the measured values behind it. */
+    record GapDetail(GapStatus status,String cause,double minA,double maxB,int witnessesA,int witnessesB){
+        double gap(){return minA-maxB;}
+        static GapDetail of(GapStatus status,String cause){return new GapDetail(status,cause,Double.NaN,Double.NaN,-1,-1);}
+    }
+    static String gapBucket(double gap){
+        if(!Double.isFinite(gap))return "UNMEASURED";
+        if(gap<-0.25)return "DEEP_OVERLAP_LT_-0.25";
+        if(gap<0)return "OVERLAP_-0.25_TO_0";
+        if(gap<=RealFixBoundsEvidence.APPROACH_DELTA)return "TOUCH_0_TO_1/32";
+        if(gap<0.25)return "GAP_1/32_TO_0.25";
+        return "GAP_GE_0.25";
+    }
+    /** Same checks, order and block reads as the former preGapStatus; only the cause is added. */
+    private static GapDetail preGap(Pair pair,Contact record,CollisionFrame.Snapshot first,
                           NativeEffectDirection.Result normal,OwnerResolver.NativeAuditBatch batch,boolean priorGap){
         int sa=SableConsumerTargets.sourceSide(pair.a().stableKey(),record,pair.dimension());
         int sb=SableConsumerTargets.sourceSide(pair.b().stableKey(),record,pair.dimension());
-        if(sa==0||sb==0||sa==sb||record.runtimeStamp().known()&&!record.runtimeStamp().sameCapture(first.runtimeStamp()))return GapStatus.INVALID_CAPTURE;
-        if(normal==null||normal.owners().size()!=2)return GapStatus.INVALID_POSE;
+        if(sa==0)return GapDetail.of(GapStatus.INVALID_CAPTURE,"SOURCE_SIDE_A_UNRESOLVED");
+        if(sb==0)return GapDetail.of(GapStatus.INVALID_CAPTURE,"SOURCE_SIDE_B_UNRESOLVED");
+        if(sa==sb)return GapDetail.of(GapStatus.INVALID_CAPTURE,"SOURCE_SIDES_IDENTICAL");
+        if(record.runtimeStamp().known()&&!record.runtimeStamp().sameCapture(first.runtimeStamp()))return GapDetail.of(GapStatus.INVALID_CAPTURE,"RECORD_PRE_CAPTURE_MISMATCH");
+        if(normal==null||normal.owners().size()!=2)return GapDetail.of(GapStatus.INVALID_POSE,"NORMAL_UNVERIFIED");
         var pa=BilateralContactSurface.prePose(record,sa==1,first);var pb=BilateralContactSurface.prePose(record,sb==1,first);
-        if(pa==null||pb==null)return GapStatus.INVALID_POSE;
+        if(pa==null)return GapDetail.of(GapStatus.INVALID_POSE,"PRE_POSE_A_UNAVAILABLE");
+        if(pb==null)return GapDetail.of(GapStatus.INVALID_POSE,"PRE_POSE_B_UNAVAILABLE");
         try{
             Vec inward=pa.toWorldNormal(normal.forOwner(pair.a().stableKey()).inward());
             var a=witnesses(pair.a().stableKey(),record,sa==1,batch);
             var b=witnesses(pair.b().stableKey(),record,sb==1,batch);
-            if(a==null||b==null)return GapStatus.AUDIT_BUDGET_EXHAUSTED;
-            if(a.isEmpty()||b.isEmpty())return GapStatus.AMBIGUOUS_TARGET;
+            if(a==null)return GapDetail.of(GapStatus.AUDIT_BUDGET_EXHAUSTED,"WITNESS_A_UNCACHED_OR_UNREADABLE");
+            if(b==null)return GapDetail.of(GapStatus.AUDIT_BUDGET_EXHAUSTED,"WITNESS_B_UNCACHED_OR_UNREADABLE");
+            if(a.isEmpty())return new GapDetail(GapStatus.AMBIGUOUS_TARGET,"NO_WITNESS_BLOCK_A",Double.NaN,Double.NaN,0,b.size());
+            if(b.isEmpty())return new GapDetail(GapStatus.AMBIGUOUS_TARGET,"NO_WITNESS_BLOCK_B",Double.NaN,Double.NaN,a.size(),0);
             // A recent independent endpoint certificate replaces only the gap,
             // never capture, pose, current R2 witness or signed approach validation.
-            if(priorGap)return GapStatus.PROVED;
+            if(priorGap)return new GapDetail(GapStatus.PROVED,"PRIOR_REGIONAL_GAP",Double.NaN,Double.NaN,a.size(),b.size());
             // A seam can prove approach without choosing one of its candidates.
             // Payment still requires the separate direct/exact target audit.
             double minA=Double.POSITIVE_INFINITY,maxB=Double.NEGATIVE_INFINITY;
             for(var w:a)minA=Math.min(minA,projection(w.boxes,w.pos,pa,inward,true));
             for(var w:b)maxB=Math.max(maxB,projection(w.boxes,w.pos,pb,inward,false));
-            if(!Double.isFinite(minA)||!Double.isFinite(maxB))return GapStatus.INVALID_POSE;
-            return positiveCandidateGap(minA,maxB)?GapStatus.PROVED:GapStatus.NO_POSITIVE_GAP;
-        }catch(RuntimeException invalid){return GapStatus.INVALID_POSE;}
+            if(!Double.isFinite(minA)||!Double.isFinite(maxB))return new GapDetail(GapStatus.INVALID_POSE,"PROJECTION_NONFINITE",minA,maxB,a.size(),b.size());
+            boolean positive=positiveCandidateGap(minA,maxB);
+            return new GapDetail(positive?GapStatus.PROVED:GapStatus.NO_POSITIVE_GAP,
+                    positive?"POSITIVE_GAP":minA-maxB<0?"OVERLAP_AT_PRE":"WITHIN_1_32_AT_PRE",minA,maxB,a.size(),b.size());
+        }catch(RuntimeException invalid){return GapDetail.of(GapStatus.INVALID_POSE,"EXCEPTION_"+invalid.getClass().getSimpleName());}
     }
     private record Witness(Target target,BlockPos pos,List<AABB> boxes) {}
     static boolean positiveCandidateGap(double minA,double maxB){
