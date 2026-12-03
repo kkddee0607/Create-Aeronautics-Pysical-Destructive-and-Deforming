@@ -10,7 +10,7 @@ import static com.physicaldestroydeform.collision.GameImpactCredit.*;
 class RootFix3Fix2RegressionTest {
     private static final String DIM="minecraft:overworld";
     private static final RootFix3Continuity.Thresholds CAL=
-            new RootFix3Continuity.Thresholds(.02,.06,.01,.01,false,false);
+            new RootFix3Continuity.Thresholds(.02,.06,.01,.01,false);
     private static RootFix3Continuity.Sample pre(int index,double gap,double closing,long epoch){
         return new RootFix3Continuity.Sample(10,index,2,epoch,1,.025,gap,closing,closing,
                 index==0?Double.NaN:0,index==0?Double.NaN:0);

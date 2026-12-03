@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-stabilizerFix-solomonSolve'
+version = '0.6.1-stabilizerFix-solomonSolve2'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -49,6 +49,7 @@ sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
 
 tasks.named('test', Test).configure {
     useJUnitPlatform()
+    systemProperty 'pdd.rootfix3.mode', 'LEGACY' // historical fixtures; actual-mode fixtures override explicitly
     // Regression fixtures explicitly exercise the opt-in observation path; production defaults OFF.
     systemProperty 'pdd.logs', 'contact,force,commit,stress,copycat' 
     reports.junitXml.required = true
@@ -72,7 +73,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-stabilizerFix-solomonSolve'
+            'PDD-Revision': '0.6.1-stabilizerFix-solomonSolve2'
         ])
     }
 }
@@ -86,14 +87,15 @@ jar {
         testClassesDirs = sourceSets.test.output.classesDirs
         classpath = sourceSets.test.runtimeClasspath
         useJUnitPlatform()
+        systemProperty 'pdd.rootfix3.mode', 'LEGACY'
         systemProperty 'pdd.logs', channels
         systemProperty 'pdd.diagnostics.mode', 'DEBUG'
         filter {
-            ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFix3FixScenarioTest', 'collision.RootFix3LatestMainDefectTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
+            ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFix3FixScenarioTest', 'collision.RootFix3Fix2RegressionTest', 'collision.RootFix3Fix3RegressionTest', 'collision.RootFix3LatestMainDefectTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest',
-             'collision.StabilizerContactBatchTest', 'collision.ContactGeometryProofTest', 'collision.ImpactAuthorityLedgerTest', 'collision.StabilizerMotionTest',
+             'collision.StabilizerContactBatchTest', 'collision.ContactGeometryProofTest', 'collision.ImpactAuthorityTest', 'collision.StabilizerMotionTest',
              'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'stress.StabilizerStressParcelTest', 'diagnostics.StabilizerLogStartupTest', 'collision.SolomonSolveTest'].each {
                 includeTestsMatching "com.physicaldestroydeform.${it}"
             }
@@ -160,7 +162,7 @@ tasks.named('check') { dependsOn tasks.named('rootFixRogFixCheck') }
 // rootFix3 preserves the original complete full/focused/static gates; these are added fixtures.
 tasks.register('rootFix3Check') {
     group = 'verification'
-    description = 'rootFix3 continuous PRE proof and independent SHADOW regression checks'
+    description = 'rootFix3 continuous PRE proof and actual continuous-proof regression checks'
     dependsOn tasks.named('rootFixRogFixCheck')
 }
 tasks.named('check') { dependsOn tasks.named('rootFix3Check') }
@@ -191,3 +193,32 @@ tasks.register('solomonSolveCheck') {
     dependsOn tasks.named('stabilizerFixCheck')
 }
 tasks.named('check') { dependsOn tasks.named('solomonSolveCheck') }
+
+// Current release: all tests, both diagnostic JVMs and both source contracts remain mandatory.
+tasks.register('solomonSolve2Check') {
+    group = 'verification'
+    description = 'SolomonSolve2 release gate: real-path tests and retired simulation checks'
+    dependsOn tasks.named('solomonSolveCheck')
+}
+tasks.named('check') { dependsOn tasks.named('solomonSolve2Check') }
+
+// The historical fixtures run in LEGACY, but the current actual-mode contract
+// must also run in a fresh JVM with EXPERIMENTAL explicitly selected.
+tasks.register('solomonSolve2ActualTest', Test) {
+    group = 'verification'
+    description = 'Actual-mode regression in a separate JVM'
+    dependsOn tasks.named('testClasses')
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    systemProperty 'pdd.rootfix3.mode', 'EXPERIMENTAL'
+    systemProperty 'pdd.logs', 'ALL'
+    filter {
+        ['collision.SolomonSolveTest', 'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'diagnostics.StabilizerLogStartupTest'].each {
+            includeTestsMatching "com.physicaldestroydeform.${it}"
+        }
+    }
+    reports.junitXml.required = true
+    testLogging { events 'failed', 'skipped'; exceptionFormat = 'full' }
+}
+tasks.named('solomonSolve2Check') { dependsOn tasks.named('solomonSolve2ActualTest') }

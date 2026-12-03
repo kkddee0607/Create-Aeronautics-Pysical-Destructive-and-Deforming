@@ -3,8 +3,12 @@ package com.physicaldestroydeform.collision;
 import com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.Contact;
 import org.junit.jupiter.api.Test;
 import java.util.*;
-import static com.physicaldestroydeform.collision.GameImpactCredit.*;
-import static com.physicaldestroydeform.collision.RootFix3Continuity.*;
+import com.physicaldestroydeform.collision.GameImpactCredit.Pair;
+import com.physicaldestroydeform.collision.GameImpactCredit.Owner;
+import com.physicaldestroydeform.collision.RootFix3Continuity.Decision;
+import com.physicaldestroydeform.collision.RootFix3Continuity.Reason;
+import com.physicaldestroydeform.collision.RootFix3Continuity.Verdict;
+import com.physicaldestroydeform.collision.RootFix3Continuity.Key;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SolomonSolveTest {
@@ -22,13 +26,12 @@ class SolomonSolveTest {
         var allowed=StabilizerContactBatch.permittedDecisions(r);assertFalse(allowed.get(a).approved());assertTrue(allowed.get(c).approved());
         assertEquals(Verdict.APPROVED,StabilizerContactBatch.aggregate(r,0).verdict());
     }
-    @Test void partialReportDoesNotPayUntilSameEvidenceResumes(){var c=record(1,0);var r=new RootFix3Evaluator.Report(Map.of(c,decision(Verdict.APPROVED)),List.of(),Verdict.APPROVED,"PARTIAL",1,0,true,true,false,1);assertTrue(r.approved());assertFalse(r.permits(c));}
-    @Test void uncalibratedExperimentalIsComparisonOnly(){var s=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,Double.NaN,Double.NaN,Double.NaN,Double.NaN,false,false,false,false,false);var e=new RootFix3Evaluator(s,false,StabilizerSettings.defaults(s.mode()));assertTrue(e.thresholds().provisional());assertFalse(e.authorityThresholds());}
+    @Test void partialReportDoesNotPayUntilSameEvidenceResumes(){var c=record(1,0);var r=new RootFix3Evaluator.Report(Map.of(c,decision(Verdict.APPROVED)),List.of(),Verdict.APPROVED,"PARTIAL",1,0,true,true,1);assertTrue(r.approved());assertFalse(r.permits(c));}
+    @Test void uncalibratedExperimentalDoesNotRunContinuousProof(){var s=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,Double.NaN,Double.NaN,Double.NaN,Double.NaN,false,false,false,false,false);var e=new RootFix3Evaluator(s,false,StabilizerSettings.defaults(s.mode()));assertNull(e.thresholds());assertFalse(e.authorityThresholds());}
     @Test void attestedButNotOperatorApprovedCannotAuthorize(){var s=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.001,.04,.01,.01,true,true,true,true,false);var e=new RootFix3Evaluator(s,false,StabilizerSettings.defaults(s.mode()));assertFalse(e.authorityThresholds());}
     @Test void actualSatRetainsOriginalGapThreshold(){var axis=new FrameMath.Vec(1,0,0);assertTrue(DcrtContactBatch.positiveSatGap(new ContactGeometryProof.Result(ContactGeometryProof.Status.SEPARATED,.04,axis,1,"TEST")));assertFalse(DcrtContactBatch.positiveSatGap(new ContactGeometryProof.Result(ContactGeometryProof.Status.SEPARATED,1d/32,axis,1,"TEST")));assertFalse(DcrtContactBatch.positiveSatGap(new ContactGeometryProof.Result(ContactGeometryProof.Status.UNKNOWN,1,axis,1,"TEST")));}
-    @Test void forgedReceiptCannotConsumeRealReservation(){var l=new ImpactBudgetLedger();var token=ImpactToken.of(PAIR,"a",1,10,0);l.issueOnce(token,100,10);var r=l.reserveDamage(token,"target",4).reservation();var fake=new ImpactBudgetLedger.Reservation(token,r.id(),r.use(),r.key(),2);assertEquals(ImpactBudgetLedger.Status.INVALID_AMOUNT,l.settle(fake,2,0,false));assertEquals(4,l.snapshot(token).reserved(),1e-9);assertEquals(ImpactBudgetLedger.Status.ISSUED,l.settle(r,4,0,false));}
     @Test void hashCollisionIsNotTokenIdentity(){var a=ImpactToken.of(PAIR,"Aa",1,10,0);var b=ImpactToken.of(PAIR,"BB",1,10,0);assertNotEquals(0,a.compareTo(b));}
-    @Test void positiveMicroSharesUseExistingFixedDamageOnlyInActualMode(){var old=StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));try{assertEquals(0,ForcePropagation.minimumIssuedQ());StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.SHADOW));assertEquals(1,ForcePropagation.minimumIssuedQ());}finally{StabilizerSettings.override(old);}}
+    @Test void positiveMicroSharesUseExistingFixedDamageOnlyInActualMode(){var old=StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));try{assertEquals(0,ForcePropagation.minimumIssuedQ());StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));assertEquals(1,ForcePropagation.minimumIssuedQ());}finally{StabilizerSettings.override(old);}}
     @Test void contradictoryAngularSamplesCannotCertifyFrame(){
         var a=new StabilizerMotion.AngularFrameEvidence();
         for(int i=0;i<40;i++)a.add(new KinematicCheck.Result(.025,1,1,0,0,0,1,0,1,KinematicCheck.AngularFit.WORLD,null));
@@ -46,7 +49,7 @@ class SolomonSolveTest {
             var r=DuperFixPropagationTest.plan(Set.of("0,0,0"),7,new FrameMath.Vec(1,0,0),new ArrayList<>());
             DuperFixPropagationTest.balanced(r);assertEquals(.5,r.finalQ(),1e-9);assertEquals(0,r.audit().thresholdDiscardQ(),1e-9);
             assertEquals(.5,r.shares().getFirst().finalQ(),1e-9);
-            StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.SHADOW));
+            StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));
             var legacy=DuperFixPropagationTest.plan(Set.of("0,0,0"),7,new FrameMath.Vec(1,0,0),new ArrayList<>());
             assertEquals(0,legacy.finalQ(),0);assertEquals(.5,legacy.audit().thresholdDiscardQ(),1e-9);
         }finally{StabilizerSettings.override(old);}
@@ -58,5 +61,23 @@ class SolomonSolveTest {
             var frames=SuperFixBilateralSurfaceTest.contacts(false,0).stream().flatMap(c->BilateralContactSurface.exactFrames(SuperFixBilateralSurfaceTest.PAIR,c,5,List.of(),reader).stream()).toList();
             var r=BilateralContactSurface.reconstructAll(frames,reader,32768);assertFalse(r.incomplete());assertEquals(25,r.matches().size());
         }finally{StabilizerSettings.override(old);}
+    }
+    @Test void absentCalibrationDoesNotSpendIndependentProofBudget(){
+        var s=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,Double.NaN,Double.NaN,Double.NaN,Double.NaN,false,false,false,false,false);
+        var e=new RootFix3Evaluator(s,false,StabilizerSettings.defaults(s.mode()));
+        e.begin(10,List.of());
+        for(int i=0;i<100;i++){
+            var r=e.evaluate(null,PAIR,List.of(record(i,0)),10,true,false,true,true);
+            assertEquals("CALIBRATION_MISSING",r.reason());assertFalse(r.permits(record(i,0)));
+        }
+        assertEquals(0,e.ledger().get("BUDGET","INDEPENDENT_PAIR_BUDGET"));
+    }
+    @Test void actualCreditLogDoesNotSimulateASecondGrant(){
+        var s=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,Double.NaN,Double.NaN,Double.NaN,Double.NaN,false,false,false,false,false);
+        var e=new RootFix3Evaluator(s,false,StabilizerSettings.defaults(s.mode()));
+        var r=e.evaluate(null,PAIR,List.of(record(1,0)),10,true,false,true,true);
+        e.recordActual(null,PAIR,10,10,1,true,"VERIFIED_DCRT",r,"r");
+        assertEquals(1,e.ledger().get("ACTUAL","CREDITED|CALIBRATION_MISSING"));
+        assertFalse(r.permits(record(1,0)));
     }
 }

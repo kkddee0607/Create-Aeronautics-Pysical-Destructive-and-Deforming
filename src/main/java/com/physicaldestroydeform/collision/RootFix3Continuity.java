@@ -68,26 +68,17 @@ final class RootFix3Continuity {
         double sequenceTime(){return tick*0.05+index*stepSeconds;}
         double closing(boolean point){return point?pointClosing:linearClosing;}
     }
-    /** Decision thresholds. {@code provisional}: SHADOW comparison without calibration;
-     * residuals are then reported but not gated, and the arrival tolerance is the
-     * documented diagnostic default. Never used for authority. */
-    record Thresholds(double touch,double separation,double linearLimit,double angularLimit,
-                      boolean pointClosing,boolean provisional) {
-        static final double PROVISIONAL_RELATIVE=1.0,PROVISIONAL_ABSOLUTE=1.0/64;
+    /** Calibrated decision thresholds. There is no unverified comparison policy. */
+    record Thresholds(double touch,double separation,double linearLimit,double angularLimit,boolean pointClosing) {
         static Thresholds of(RootFix3Settings s){
             return new Thresholds(s.contactTolerance(),s.minimumSeparation(),s.linearResidualLimit(),
-                    s.angularResidualLimit(),s.angularFrameVerified(),false);
+                    s.angularResidualLimit(),s.angularFrameVerified());
         }
-        /** Geometric touch (0) and the legacy contract value as separation: no invented number. */
-        static Thresholds provisional(double separation){return new Thresholds(0,separation,Double.NaN,Double.NaN,false,true);}
-        Thresholds withSeparation(double s){return new Thresholds(touch,s,linearLimit,angularLimit,pointClosing,provisional);}
         boolean usable(){
             return Double.isFinite(touch)&&touch>=0&&Double.isFinite(separation)&&separation>touch
-                    &&(provisional||Double.isFinite(linearLimit)&&linearLimit>0&&Double.isFinite(angularLimit)&&angularLimit>0);
+                    &&Double.isFinite(linearLimit)&&linearLimit>0&&Double.isFinite(angularLimit)&&angularLimit>0;
         }
-        double tolerance(double reach,int segments){
-            return provisional?reach*PROVISIONAL_RELATIVE+PROVISIONAL_ABSOLUTE:touch+2*linearLimit*Math.max(1,segments);
-        }
+        double tolerance(double reach,int segments){return touch+2*linearLimit*Math.max(1,segments);}
     }
     /** Per candidate contact instant: separation index, outcome, closure and reach (diagnostics). */
     record Candidate(int contact,int separation,Reason outcome,double closure,double reach) {}
@@ -124,18 +115,14 @@ final class RootFix3Continuity {
         return evaluate(key,samples,nativeTick,Thresholds.of(settings),true);
     }
     Decision evaluate(Key key,List<Sample> samples,long nativeTick,Thresholds t,boolean nativeValid){
-        return mark(decide(key,samples,nativeTick,t,nativeValid,true));
+        return mark(decide(key,samples,nativeTick,t,nativeValid));
     }
-    /** Read-only decision (diagnostic ladder): never touches counters or the ledger. */
-    Decision peek(Key key,List<Sample> samples,long nativeTick,Thresholds t){
-        return decide(key,samples,nativeTick,t,true,false);
-    }
-    private Decision decide(Key key,List<Sample> input,long nativeTick,Thresholds t,boolean nativeValid,boolean counted) {
+    private Decision decide(Key key,List<Sample> input,long nativeTick,Thresholds t,boolean nativeValid) {
         Objects.requireNonNull(key);Objects.requireNonNull(input);Objects.requireNonNull(t);
         if(!nativeValid)return Decision.status(Verdict.UNCERTAIN,Reason.NATIVE_MISSING,input);
         if(!t.usable())return Decision.status(Verdict.UNCERTAIN,Reason.CALIBRATION_MISSING,input);
         if(input.size()<2)return Decision.status(Verdict.UNCERTAIN,Reason.TOO_FEW_PRE,input);
-        if(counted&&states.size()>=MAX_REGIONS&&!states.containsKey(key))
+        if(states.size()>=MAX_REGIONS&&!states.containsKey(key))
             return Decision.status(Verdict.BUDGET_EXHAUSTED,Reason.TOO_MANY_REGIONS,input);
         // 1. Clock, order and contiguity of the whole supplied timeline.
         long previousTick=-1,previousEpoch=-1;int previousIndex=-1,previousCount=-1;
@@ -286,9 +273,8 @@ final class RootFix3Continuity {
         }
         return new Candidate(c,i,Reason.NEW_IMPACT,closure,reach);
     }
-    /** Free-flight motion residuals of the segments ending at samples [from,to]. Provisional: report only. */
+    /** Free-flight motion residuals of the segments ending at samples [from,to]. */
     private static Reason residuals(List<Sample> s,int from,int to,Thresholds t){
-        if(t.provisional())return null;
         boolean sawLin=false,sawAng=false;
         for(int j=Math.max(1,from);j<=Math.min(to,s.size()-1);j++){
             var x=s.get(j);if(x.kind()==Kind.EFFECT)continue;
@@ -311,18 +297,18 @@ final class RootFix3Continuity {
         for(int i=0;i<firstContact;i++)maxPre=Double.isNaN(maxPre)?s.get(i).gap():Math.max(maxPre,s.get(i).gap());
         return new Decision(v,r,separationEpoch,s.getFirst().gap(),s.getLast().gap(),closing,maxLin,maxAng,s.size(),checks,maxPre);
     }
-    /** Mark Native contact independently of actual/virtual Credit. Late records
+    /** Mark Native contact independently of actual Credit. Late records
      * cannot reuse an older gap, even when the prior record failed payment. */
-    void observed(Key key,long nativeTick,long latestEpoch,Decision decision,boolean virtualOrRealGrant) {
+    void observed(Key key,long nativeTick,long latestEpoch,Decision decision,boolean actualGrant) {
         if(key==null||decision==null)return;
         State s=states.get(key);
         if(s==null){if(states.size()>=MAX_REGIONS)return;s=new State();states.put(key,s);}
         if(nativeTick<s.lastSeenTick)return;
         s.lastSeenTick=nativeTick;
         s.lastSeenEpoch=Math.max(s.lastSeenEpoch,latestEpoch);
-        if(virtualOrRealGrant && decision.approved())s.lastConsumedEpoch=Math.max(s.lastConsumedEpoch,decision.separatedEpoch());
+        if(actualGrant && decision.approved())s.lastConsumedEpoch=Math.max(s.lastConsumedEpoch,decision.separatedEpoch());
     }
-    /** stabilizerFix: this region already paid (real or virtual) an earlier impact. */
+    /** stabilizerFix: this region already paid an earlier impact. */
     boolean consumedBefore(Key key){var st=states.get(key);return st!=null&&st.lastConsumedEpoch>=0;}
     void prune(long now){states.entrySet().removeIf(e->e.getValue().lastSeenTick>=0&&e.getValue().lastSeenTick<now-20);}
     /** Owner removed or regenerated: its ledger entries can never be presented again. */

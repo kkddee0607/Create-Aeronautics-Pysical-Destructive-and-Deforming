@@ -1,7 +1,7 @@
 package com.physicaldestroydeform.collision;
 
 /** No guessed 0.001/0.005 gap threshold is an authorization default.
- * The operator must calibrate these values in SHADOW before EXPERIMENTAL.
+ * The operator must calibrate these values from actual physical diagnostics before using calibrated continuous proof.
  * Explicit attestations are NOT a substitute for the first in-game test. */
 public record RootFix3Settings(RootFix3Mode mode,double contactTolerance,double minimumSeparation,
         double linearResidualLimit,double angularResidualLimit,

@@ -22,7 +22,7 @@ public final class LogSelection {
     private static EnumSet<Channel> configured(){
         return configured(System.getProperty("pdd.logs"),Boolean::getBoolean,experimentalLogging());
     }
-    private static boolean experimentalLogging(){return "EXPERIMENTAL".equalsIgnoreCase(System.getProperty("pdd.rootfix3.mode","" ).strip());}
+    private static boolean experimentalLogging(){return com.physicaldestroydeform.collision.RootFix3Mode.configured()==com.physicaldestroydeform.collision.RootFix3Mode.EXPERIMENTAL;}
     static EnumSet<Channel> configured(String raw,java.util.function.Predicate<String> flag,boolean realMode){
         if(raw==null&&realMode&&!flag.test("pdd.rog.enabled"))return EnumSet.of(Channel.NATIVE,Channel.CONTACT,Channel.FORCE,Channel.DAMAGE,Channel.DEFORM,Channel.STRESS,Channel.COMMIT,Channel.PERF);
         return configured(raw,flag);

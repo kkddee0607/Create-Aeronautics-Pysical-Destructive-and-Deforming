@@ -341,7 +341,7 @@ public final class SableContactRegions {
                     if(frames.isEmpty()){
                         surfaceRejected++;
                         if(!calibrationLogged&&RogTrace.rawSelected()){
-                            ContactPoseDiagnostics.observe(pair,witness,index,directions.diagnosticPreFrames(),nativeBatch);
+                            ContactPoseDiagnostics.observe(witness,index,directions.diagnosticPreFrames());
                             calibrationLogged=true;
                         }
                         continue;

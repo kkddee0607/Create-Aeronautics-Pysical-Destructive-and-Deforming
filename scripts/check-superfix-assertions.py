@@ -70,7 +70,7 @@ for term in ('provedContinuousRecords(', 'continuous.permits(c)', 'projectedGap(
 for term in ('continuous::permits', 'NativeEffectDirection.verify(pair,List.of(c)))', 'NativeEffectDirection.verify(pair,group);', 'NativeEffectDirection.verify(pair,eligible);'):
     if term in dcrt:errors.append(f'rootFix3-fix: EXPERIMENTAL must keep legacy region/normal gates: {term}')
 cont=(main/'RootFix3Continuity.java').read_text()
-for term in ('CONTACT_BEGAN_PREVIOUS_TICK', 'CONTACT_TIME_AMBIGUOUS', 's.get(i).closing(t.pointClosing())', 'Thresholds provisional('):
+for term in ('CONTACT_BEGAN_PREVIOUS_TICK', 'CONTACT_TIME_AMBIGUOUS', 's.get(i).closing(t.pointClosing())', 'Thresholds of(RootFix3Settings s)'):
     if term not in cont:errors.append(f'missing rootFix3-fix continuity decision: {term}')
 if 'end.pointClosing() : end.linearClosing()' in cont:errors.append('rootFix3-fix: approach must not be measured at the last PRE')
 # rootFix3-fix3: reject impossible extra inward motion after a confirmed
@@ -89,7 +89,7 @@ shape=(main/'RootFix3ShapeRevision.java').read_text()
 if 'changedSince(' not in shape:errors.append('missing per-section shape clock')
 tracker=(main.parent/'world/WorldBlockMutationTracker.java').read_text()
 if 'RootFix3ShapeRevision.changed(level.dimension()' not in tracker:errors.append('block changes must stamp their own section')
-for term in ('rootFix3.invalidateOwner(', 'rootFix3.endTick(', 'boolean deferPair=isNewCandidate&&!impactScheduler.tryAcquire(pair);', 'selection.verdictSummary(),credit.settings())'):
+for term in ('rootFix3.invalidateOwner(', 'rootFix3.endTick(', 'boolean deferPair=isNewCandidate&&!impactScheduler.tryAcquire(pair);', 'rootFix3.recordActual(', 'rootFix3.finishActual(', 'selection.verdictSummary())'):
     if term not in bridge:errors.append(f'missing rootFix3-fix bridge wiring: {term}')
 credit=(main/'GameImpactCredit.java').read_text()
 if 'Reason predict(Frame frame)' not in credit:errors.append('missing rootFix-rogFix credit predictor')

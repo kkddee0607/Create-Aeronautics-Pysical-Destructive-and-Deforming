@@ -37,9 +37,9 @@ class StabilizerNormalFaceTest {
         // The Plot spins 90 degrees about +Y (the contact normal) between PRE substeps: the
         // all-PRE quaternion gate refuses, but the normal opposes at every candidate instant.
         var frames=List.of(pre(40,pose(0,0,1)),pre(41,pose(r,0,r)));
-        var shadow=withMode(RootFix3Mode.SHADOW,frames);
-        assertTrue(shadow.owners().isEmpty(),"SHADOW keeps the rootFix3-fix3 refusal");
-        assertEquals("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED",shadow.reason());
+        var legacy=withMode(RootFix3Mode.LEGACY,frames);
+        assertTrue(legacy.owners().isEmpty(),"LEGACY keeps the rootFix3-fix3 refusal");
+        assertEquals("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED",legacy.reason());
         var exp=withMode(RootFix3Mode.EXPERIMENTAL,frames);
         assertEquals(2,exp.owners().size());
         assertTrue(exp.reason().contains("_CANDIDATE_INTERVAL_2"),"every PRE instant was checked");

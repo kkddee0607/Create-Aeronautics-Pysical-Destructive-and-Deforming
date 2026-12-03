@@ -2,19 +2,16 @@ package com.physicaldestroydeform.collision;
 
 import java.util.Locale;
 
-/** Frozen at bridge creation/server startup; never hot-switched while Credit is live. */
+/** Actual damage modes only, frozen at server bootstrap. Old SHADOW/unknown values use LEGACY. */
 public enum RootFix3Mode {
-    LEGACY, SHADOW, EXPERIMENTAL;
+    LEGACY, EXPERIMENTAL;
     public static RootFix3Mode parse(String value) {
-        if (value == null) return SHADOW;
-        return switch (value.strip().toUpperCase(Locale.ROOT)) {
-            case "LEGACY" -> LEGACY;
-            case "SHADOW" -> SHADOW;
+        if(value==null)return EXPERIMENTAL;
+        return switch(value.strip().toUpperCase(Locale.ROOT)) {
             case "EXPERIMENTAL" -> EXPERIMENTAL;
-            default -> SHADOW; // Bad configuration must not enable real mutations.
+            case "LEGACY" -> LEGACY;
+            default -> LEGACY;
         };
     }
-    public static RootFix3Mode configured() {
-        return parse(System.getProperty("pdd.rootfix3.mode", "SHADOW"));
-    }
+    public static RootFix3Mode configured(){return parse(System.getProperty("pdd.rootfix3.mode"));}
 }

@@ -9,7 +9,7 @@ import static com.physicaldestroydeform.collision.GameImpactCredit.*;
 class RootFix3ContinuityTest {
     private static final Pair PAIR=Pair.canonical("run","minecraft:overworld",
             new Owner("PLOT:a",1),new Owner("WORLD:minecraft:overworld",1));
-    private static final RootFix3Settings READY=new RootFix3Settings(RootFix3Mode.SHADOW,
+    private static final RootFix3Settings READY=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,
             .02,.06,.01,.01,true,true,true,true,true);
     private static final RootFix3Continuity.Key KEY=new RootFix3Continuity.Key(PAIR,"faceA");
     private static RootFix3Continuity.Sample s(long tick,int index,long epoch,double gap,double closing) {
@@ -52,9 +52,9 @@ class RootFix3ContinuityTest {
     @Test void zeroDtRejects(){var invalid=new RootFix3Continuity.Sample(10,0,2,1,1,0,.11,4,4,Double.NaN,Double.NaN);reason(RootFix3Continuity.Reason.NONFINITE_VALUE,List.of(invalid,s(10,1,2,.01,4)));}
     @Test void timeReversalUnknown(){reason(RootFix3Continuity.Reason.PRE_GAP_SEQUENCE,List.of(s(10,0,3,.11,4),s(10,1,2,.01,4)));}
     @Test void legacyModeParserPreserved(){assertEquals(RootFix3Mode.LEGACY,RootFix3Mode.parse("legacy"));}
-    @Test void shadowModeDefaultAndParsing(){assertEquals(RootFix3Mode.SHADOW,RootFix3Mode.parse(null));assertEquals(RootFix3Mode.SHADOW,RootFix3Mode.parse("invalid"));}
+    @Test void actualModeDefaultAndInvalidFallsBack(){assertEquals(RootFix3Mode.EXPERIMENTAL,RootFix3Mode.parse(null));assertEquals(RootFix3Mode.LEGACY,RootFix3Mode.parse("invalid"));}
     @Test void experimentalRequiresAllAttestations(){assertFalse(new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.02,.06,.01,.01,true,true,true,true,false).experimentalReady());}
-    @Test void calibrationMissingIsUnknown(){var unsafe=new RootFix3Settings(RootFix3Mode.SHADOW,Double.NaN,Double.NaN,Double.NaN,Double.NaN,false,false,false,false,false);assertEquals(RootFix3Continuity.Reason.CALIBRATION_MISSING,new RootFix3Continuity().evaluate(KEY,good(),10,unsafe,true).reason());}
+    @Test void calibrationMissingIsUnknown(){var unsafe=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,Double.NaN,Double.NaN,Double.NaN,Double.NaN,false,false,false,false,false);assertEquals(RootFix3Continuity.Reason.CALIBRATION_MISSING,new RootFix3Continuity().evaluate(KEY,good(),10,unsafe,true).reason());}
     @Test void nonfiniteMotionResidualRejects(){var x=new RootFix3Continuity.Sample(10,1,2,2,1,.025,.01,4,4,Double.POSITIVE_INFINITY,0);reason(RootFix3Continuity.Reason.NONFINITE_VALUE,List.of(s(10,0,1,.11,4),x));}
     @Test void linearResidualTooLargeUnknown(){var x=new RootFix3Continuity.Sample(10,1,2,2,1,.025,.01,4,4,.5,0);reason(RootFix3Continuity.Reason.LINEAR_MOTION_UNVERIFIED,List.of(s(10,0,1,.11,4),x));}
     @Test void angularResidualTooLargeUnknown(){var x=new RootFix3Continuity.Sample(10,1,2,2,1,.025,.01,4,4,0,.5);reason(RootFix3Continuity.Reason.ANGULAR_MOTION_UNVERIFIED,List.of(s(10,0,1,.11,4),x));}

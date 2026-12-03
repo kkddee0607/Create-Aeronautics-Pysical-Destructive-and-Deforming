@@ -10,7 +10,7 @@ import static com.physicaldestroydeform.collision.GameImpactCredit.*;
 class RootFix3LatestMainDefectTest {
     @Test void fastImpactResolvedAtFirstSubstepIsANewImpact(){
         var pair=Pair.canonical("run","minecraft:overworld",new Owner("PLOT:a",1),new Owner("PLOT:b",1));
-        var ready=new RootFix3Settings(RootFix3Mode.SHADOW,.02,.06,.01,.01,true,true,true,true,true);
+        var ready=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.02,.06,.01,.01,true,true,true,true,true);
         // closing 20.16 blocks/s, 0.025 s/substep: 0.504 per substep. Penetrated 0.077 during the last
         // integration of tick 9; the solver resolves it in step 0 of tick 10 (post-impact closing 0).
         var samples=List.of(
@@ -23,7 +23,7 @@ class RootFix3LatestMainDefectTest {
     }
     @Test void contactThatBeganInThePreviousTickIsNotALateNewImpact(){
         var pair=Pair.canonical("run","minecraft:overworld",new Owner("PLOT:a",1),new Owner("WORLD:minecraft:overworld",1));
-        var ready=new RootFix3Settings(RootFix3Mode.SHADOW,.02,.06,.01,.01,true,true,true,true,true);
+        var ready=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.02,.06,.01,.01,true,true,true,true,true);
         var samples=List.of(
             new RootFix3Continuity.Sample(9,0,2,1,1,.025,.3,12,12,Double.NaN,Double.NaN),
             new RootFix3Continuity.Sample(9,1,2,2,1,.025,-.05,12,12,0,0),

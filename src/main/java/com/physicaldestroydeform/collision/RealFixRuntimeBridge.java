@@ -10,12 +10,10 @@ import com.physicaldestroydeform.diagnostics.DiagnosticMode;
 import com.physicaldestroydeform.diagnostics.TraceBudget;
 import com.physicaldestroydeform.material.MaterialRegistry;
 import com.physicaldestroydeform.material.CopycatMaterial;
-import com.physicaldestroydeform.material.PreviewDamageLedger;
 import com.physicaldestroydeform.material.TargetMaterials;
 import com.physicaldestroydeform.world.WorldCommitService;
 import com.physicaldestroydeform.plot.PlotCommitService;
 import com.physicaldestroydeform.plot.NeoForgePlotGateway;
-import com.physicaldestroydeform.state.PreviewCheckpoint;
 import com.physicaldestroydeform.DamageModel;
 import com.physicaldestroydeform.diagnostics.RawObservation;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
@@ -27,14 +25,11 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import org.slf4j.Logger;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -72,8 +67,6 @@ public final class RealFixRuntimeBridge {
             Integer.getInteger("pdd.f.trace.maxPerCredit",4096)));
     private static final int MAX_NATIVE_NORMAL_SAMPLES=Math.max(0,Math.min(100,
             Integer.getInteger("pdd.normal.samples.maxPerCredit",8)));
-    private static final int MAX_MATERIAL_LOGS_PER_TICK=Math.max(16,Math.min(4096,
-            Integer.getInteger("pdd.material.trace.maxPerTick",16)));
     // Verification-build-only instrumentation; never changes credit, owner or Q logic.
     private static final boolean VERF_ENABLED=Boolean.parseBoolean(
             System.getProperty("pdd.verf.enabled",Boolean.toString(LogSelection.any())));
@@ -89,7 +82,6 @@ public final class RealFixRuntimeBridge {
     private final VerifiedContactGraph.History contactHistory=new VerifiedContactGraph.History();
     private final WorldClearanceVerifier worldClearance=new WorldClearanceVerifier();
     private final ForceCalibration forceCalibration=new ForceCalibration();
-    private final PreviewDamageLedger preview=new PreviewDamageLedger();
     // IDS 1.0.11 IPC: per-Plot new-impact evaluation budget and two-frame impact peak.
     private final PlotImpactScheduler impactScheduler=new PlotImpactScheduler();
     private final ImpactPeakCollector peakCollector=new ImpactPeakCollector();
@@ -100,32 +92,16 @@ public final class RealFixRuntimeBridge {
     private String lastPlanarGapReason="NOT_RUN",lastBilateralGapReason="NOT_RUN";
     /** Operator opt-out restores first-frame sealing (IDS 1.0.10 behaviour) for comparison runs. */
     static final boolean TWO_FRAME_PEAK=!"false".equalsIgnoreCase(System.getProperty("pdd.ipc.twoFramePeak","true"));
-    enum PreviewMode {
-        OFF, SUMMARY, FULL;
-        static PreviewMode parse(String configured) {
-            return switch(configured.trim().toUpperCase(Locale.ROOT)) {
-                case "OFF" -> OFF;
-                case "FULL" -> FULL;
-                default -> SUMMARY;
-            };
-        }
-    }
-    private PreviewMode previewMode=PreviewMode.SUMMARY;
-    private boolean previewCheckpointEnabled;
     private WorldCommitService worldCommit;
     private PlotCommitService plotCommit;
     /** Side-effect commit is intentionally outside physics/native callback. */
     public void setWorldCommitService(WorldCommitService next){this.worldCommit=next;}
     public void setPlotCommitService(PlotCommitService next){this.plotCommit=next;}
-    private long directionApproved,directionUnknown,previewFailures;
-    private boolean previewCheckpointWritable=true;
-    private String previewPolicyId;
     private final Map<Pair,Tracked> tracked=new HashMap<>();
     private final Map<String,Generation> generations=new HashMap<>();
     private long credited,observed,zero,missingOwner,ambiguousOwners,missingTarget;
     private long r2Verified, r2Rejected, r3Verified, prearmed, r1Fallback;
     private long multiGroupCredits, multiRegions, ledgerRejected, multiTooBroad;
-    private long materialPlanned, materialMissing, materialRejected;
     private long r2Audits,r2SkippedDuplicate,r2ShapeChecks;
     private long clearanceCalls,clearanceCellReads,clearanceElapsedNanos,clearanceProved;
     private long lastDropped,lastMalformed,lastCallbackDropped,lastPreHistoryDropped;
@@ -212,8 +188,6 @@ public final class RealFixRuntimeBridge {
         String lastVerfFsm="";
         long lastVerfFsmTick=-1;
         long lastHighFLogTick=-1;
-        String lastVerfR4="";
-        long lastVerfR4Tick=-1;
         String lastClearanceStatus="";
         long lastClearanceStatusTick=-1;
     }
@@ -289,15 +263,8 @@ public final class RealFixRuntimeBridge {
         r2Audits=r2SkippedDuplicate=r2ShapeChecks=0;
         clearanceCalls=clearanceCellReads=clearanceElapsedNanos=clearanceProved=0;
         forceCalibration.clear();
-        materialPlanned=materialMissing=materialRejected=0;
-        directionApproved=directionUnknown=previewFailures=0;
-        preview.clear();
         worldCommit=null;
         plotCommit=null;
-        previewMode=PreviewMode.SUMMARY;
-        previewCheckpointEnabled=false;
-        previewCheckpointWritable=true;
-        previewPolicyId=null;
     }
 
     private void refreshDropBaseline() {
@@ -307,8 +274,8 @@ public final class RealFixRuntimeBridge {
         lastPreHistoryDropped=SableFrameCapture.preHistoryDropped();
     }
 
-    /** Diagnostic snapshot ONLY. No connection to real World/Plot damage persistence. */
-    public void loadPreview(MinecraftServer server,Logger log) {
+    /** Refresh capture counters and log the actual damage policy at server startup. */
+    public void startSession(Logger log) {
         // Counters are JVM-wide; captures from the stopped server are not losses
         // in this new session. Runtime stamps independently reject old evidence.
         refreshDropBaseline();
@@ -329,64 +296,6 @@ public final class RealFixRuntimeBridge {
                 "inwardWeight=0.70 lateralWeight=0.30 transferShare=0.50 " +
                 "reverseEdges=FORBIDDEN verifiedNeighbors=REQUIRED " +
                 "shapeConeVeto=DISABLED FSourceBudget=ONE_COLLISION"); }
-        previewMode=PreviewMode.parse(System.getProperty("pdd.preview.mode","SUMMARY"));
-        previewCheckpointEnabled=previewMode!=PreviewMode.OFF&&PreviewCheckpoint.enabled();
-        { if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-PREVIEW-POLICY] mode={} periodicCodec={} checkpoint={} maxEntries={} maxCredits={} authoritative=false",
-                previewMode,previewMode==PreviewMode.FULL,previewCheckpointEnabled,
-                PreviewDamageLedger.MAX_ENTRIES,PreviewDamageLedger.MAX_CREDITS); }
-        if(!previewCheckpointEnabled) {
-            { if(RogTrace.legacySlot(LogSelection.Channel.STORAGE)) log.info("[PDD-PREVIEW-SAVE] phase=START status=DISABLED persisted=false mutation=OFF"); }
-            return;
-        }
-        try {
-            // Keep saved diagnostic state isolated by calibration policy.
-            previewPolicyId=calibrationIdentity();
-            var path=previewPath(server);
-            var bytes=PreviewCheckpoint.load(path);
-            if(bytes==null) {
-                { if(RogTrace.legacySlot(LogSelection.Channel.STORAGE)) log.info("[PDD-PREVIEW-SAVE] phase=START status=EMPTY file={} restored=0 mutation=OFF",path); }
-                return;
-            }
-            preview.restore(bytes);
-            { if(RogTrace.legacySlot(LogSelection.Channel.STORAGE)) log.info("[PDD-PREVIEW-SAVE] phase=START status=RESTORED file={} entries={} fixedTotal={} " +
-                    "bytes={} authoritative=false replay=false mutation=OFF",
-                    path,preview.size(),preview.fixedTotal(),bytes.length); }
-        }catch(Exception invalid) {
-            // An invalid checkpoint is never partially used or treated as legitimate game damage.
-            preview.clear();
-            previewCheckpointWritable=false;
-            log.warn("[PDD-PREVIEW-SAVE] phase=START status=REJECTED reason={} " +
-                    "authoritative=false mutation=OFF",invalid.getClass().getSimpleName(),invalid);
-        }
-    }
-    public void savePreview(MinecraftServer server,Logger log) {
-        if(!previewCheckpointEnabled)return;
-        if(!previewCheckpointWritable) {
-            log.warn("[PDD-PREVIEW-SAVE] phase=STOP status=SKIPPED_BAD_INPUT " +
-                    "originalCheckpointPreserved=true mutation=OFF");
-            return;
-        }
-        try {
-            if(previewPolicyId==null || !previewPolicyId.equals(calibrationIdentity())) {
-                log.warn("[PDD-PREVIEW-SAVE] phase=STOP status=SKIPPED_POLICY_CHANGED " +
-                        "originalCheckpointPreserved=true mutation=OFF");
-                return;
-            }
-            if(!preview.changedSinceRestore()) {
-                { if(RogTrace.legacySlot(LogSelection.Channel.STORAGE)) log.info("[PDD-PREVIEW-SAVE] phase=STOP status=SKIPPED_UNCHANGED entries={} fixedTotal={} " +
-                        "authoritative=false mutation=OFF",preview.size(),preview.fixedTotal()); }
-                return;
-            }
-            byte[] bytes=preview.verifyRoundTrip();
-            var path=previewPath(server);
-            PreviewCheckpoint.save(path,bytes);
-            { if(RogTrace.legacySlot(LogSelection.Channel.STORAGE)) log.info("[PDD-PREVIEW-SAVE] phase=STOP status=WRITTEN file={} entries={} fixedTotal={} " +
-                    "bytes={} authoritative=false mutation=OFF",
-                    path,preview.size(),preview.fixedTotal(),bytes.length); }
-        }catch(Exception error) {
-            log.warn("[PDD-PREVIEW-SAVE] phase=STOP status=FAILED reason={} mutation=OFF",
-                    error.getClass().getSimpleName(),error);
-        }
     }
 
     /** Frozen settings: a JVM property change mid-session does not switch mode. */
@@ -395,23 +304,6 @@ public final class RealFixRuntimeBridge {
     /** rootFix3-fix: complete session ledger/distributions (STOP) and operator marker. */
     public void rootFix3Report(String phase){try{rootFix3.report(phase);}catch(RuntimeException ignored){}}
     public void rootFix3Mark(String label,long serverTick){rootFix3.mark(label,serverTick);}
-    private String calibrationIdentity() {
-        // Name-based UUID is a stable, bounded checkpoint namespace, not a security checksum.
-        var material=MaterialRegistry.snapshot();
-        String policy=GameImpactCredit.POLICY_REVISION+"|"+credit.settings()+"|"+
-                DamageModel.ALGORITHM_REVISION+"|"+damageSettings+"|"+
-                ContactCreditLedger.ALGORITHM_REVISION+"|F-FIRST-0.4.0finalFix|"+
-                material.algorithmRevision()+"|"+material.definitions().hashCode()+"|"+
-                material.stateSpecific().hashCode()+
-                // An EXPERIMENTAL authority gets its own preview namespace (no state mixing).
-                (rootFix3.mode()==RootFix3Mode.EXPERIMENTAL?"|ROOTFIX3-EXPERIMENTAL|"+rootFix3Settings:"");
-        return UUID.nameUUIDFromBytes(policy.getBytes(StandardCharsets.UTF_8)).toString();
-    }
-    private Path previewPath(MinecraftServer server) {
-        return PreviewCheckpoint.file(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT),
-                previewPolicyId);
-    }
-
     private static void logObservation(Logger log,NativeEffectGroups.Group group,NativeEffectGroups.Batch batch) {
         { if(RogTrace.legacySlot(LogSelection.Channel.NATIVE)) log.info("[PDD-OBS] source=POST_EFFECT dimension={} tick={} bodyIds={}/{} rawRecords={} peakForce={} discarded={} invalid={} mutation=OFF",
                 group.dimension(),group.tick(),group.runtimePair().lowId(),group.runtimePair().highId(),
@@ -503,7 +395,6 @@ public final class RealFixRuntimeBridge {
         int[] remainingClearanceChecks={RealFixBoundaryCandidates.MAX_PER_TICK};
         int[] remainingLocalGapChecks={256};
         int[] remainingAtomicConfirmChecks={WorldClearanceVerifier.MAX_CONFIRM_PER_TICK};
-        int[] remainingR4Checks={Math.min(128,RealFixBoundaryCandidates.MAX_PER_TICK)};
         final Set<Pair> contacted=new HashSet<>();
         final Set<String> incompleteDimensions=new HashSet<>();
         final Set<String> cappedDimensions=new HashSet<>();
@@ -655,11 +546,10 @@ public final class RealFixRuntimeBridge {
                     try {newProof=rootFix3.evaluate(server,pair,evidence,evidenceTick,sourceComplete,!complete,
                                 rootFix3LifecycleStable(pair,evidenceTick),isNewCandidate);}
                     catch(RuntimeException unexpected){
-                        // An independent comparison failure may NEVER change SHADOW authority.
+                        // A failed continuous proof must never invent authority.
                         newProof=RootFix3Evaluator.Report.uncertain("EVALUATOR_EXCEPTION_"+unexpected.getClass().getSimpleName(),
                                 RootFix3Continuity.Verdict.UNCERTAIN);
                     }
-                    if(rootFix3.mode()==RootFix3Mode.SHADOW)rootFix3.finish(newProof,evidenceTick,newProof.approved());
                     // EXPERIMENTAL: a candidate whose independent proof ran out of budget keeps its ORIGINAL
                     // evidence in the existing bounded pending queue instead of being lost or approved
                     // (its slot is spent, as for any failed precise evaluation).
@@ -775,8 +665,6 @@ public final class RealFixRuntimeBridge {
                 else if(!regionalReimpact)t.quietForceFrames=0;
                 t.lastPositiveSeparation=false;
                 Box priorBoxA=t.previousA, priorBoxB=t.previousB;
-                Box sweptA=RealFixBoundsEvidence.swept(t.previousA,boxA);
-                Box sweptB=RealFixBoundsEvidence.swept(t.previousB,boxB);
                 t.previousA=boxA;t.previousB=boxB;
                 t.lastSeen=now;t.lastProcessed=now;
                 if(regions.verified())t.lastMappedContactTick=now;
@@ -839,22 +727,6 @@ public final class RealFixRuntimeBridge {
                 boolean incomplete=!sourceComplete||selection.incompleteObservation();
                 if(LogSelection.enabled(LogSelection.Channel.NATIVE)&&(fullTrace||incomplete&&RogTrace.periodic(Stage.R01,"INCOMPLETE_TARGET")) && logCounts[0]++<MAX_LOG_PER_TICK)
                     logNativeTarget(log,stamp,pair,methodA,methodB,regions,r1a!=null,r1b!=null,saturatedPoll);
-                // R4 shadow audit. This only describes plausible loaded world
-                // blocks; WITHOUT in-game ground truth it can never mint credit.
-                if(LogSelection.enabled(LogSelection.Channel.CONTACT) && DETAIL_ENABLED && auditEligible && pair.a().stableKey().startsWith("WORLD:") && a==null) {
-                    int before=remainingR4Checks[0];
-                    R4Probe probe=probeWorldR4(server,stamp.dimension,sweptB,records,remainingR4Checks);
-                    if(logCounts[0]++<MAX_LOG_PER_TICK){ if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-TARGET] source=R4_SWEPT_PROVISIONAL dimension={} tick={} worldCandidate={} credited=false",stamp.dimension,stamp.tick,probe.status()); }
-                    if(!probe.status().startsWith("PROVISIONAL_ONLY"))
-                        logVerfR4(log,t,now,stamp.tick,pair,probe,records.size(),before,remainingR4Checks[0],sweptB);
-                }
-                if(LogSelection.enabled(LogSelection.Channel.CONTACT) && DETAIL_ENABLED && auditEligible && pair.b().stableKey().startsWith("WORLD:") && b==null) {
-                    int before=remainingR4Checks[0];
-                    R4Probe probe=probeWorldR4(server,stamp.dimension,sweptA,records,remainingR4Checks);
-                    if(logCounts[0]++<MAX_LOG_PER_TICK){ if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-TARGET] source=R4_SWEPT_PROVISIONAL dimension={} tick={} worldCandidate={} credited=false",stamp.dimension,stamp.tick,probe.status()); }
-                    if(!probe.status().startsWith("PROVISIONAL_ONLY"))
-                        logVerfR4(log,t,now,stamp.tick,pair,probe,records.size(),before,remainingR4Checks[0],sweptA);
-                }
                 // An old unspent authorization is not a direct candidate in
                 // this capture. Current direct candidates remain excluded and
                 // VerifiedContactGraph must independently prove compression.
@@ -866,10 +738,10 @@ public final class RealFixRuntimeBridge {
                         quality,massSafe.contacts().size(),auditEligible,previousSeparated||armedFromGap,transportCandidate,phaseBefore);
                 if(incomplete) {
                     if(rootFix3.mode()!=RootFix3Mode.LEGACY)try{
-                        if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL)rootFix3.finish(proofForSelection,evidenceTick,false);
-                        rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),credit.evidence(pair).episodeGeneration(),false,
-                                "PAIR_UNKNOWN_"+(!sourceComplete?"SOURCE_"+quality:"DCRT_"+selection.incompleteCause()),proofForSelection,selection.verdictSummary(),credit.settings());
-                    }catch(RuntimeException diagnosticOnly){/* comparison only */}
+                        rootFix3.finishActual(proofForSelection,evidenceTick,false,List.of());
+                        rootFix3.recordActual(log,pair,evidenceTick,group.forcePeak(),credit.evidence(pair).episodeGeneration(),false,
+                                "PAIR_UNKNOWN_"+(!sourceComplete?"SOURCE_"+quality:"DCRT_"+selection.incompleteCause()),proofForSelection,selection.verdictSummary());
+                    }catch(RuntimeException diagnosticOnly){/* actual proof diagnostics */}
                     // Selection already resolved regional UNKNOWNs and any capped
                     // independent gap requests. Do not erase their streak a second time.
                     observeUnknown(pair,t,now,true,!selection.incompleteObservation(),!sourceComplete?"SOURCE_"+quality:"DCRT_"+selection.incompleteCause());
@@ -903,13 +775,12 @@ public final class RealFixRuntimeBridge {
                     final String creditExplain=creditExplainText;
                     var result=selection.authorized()?credit.stepRegional(frame):credit.step(frame);
                     authorization=result;
-                    // Compare only after the ACTUAL credit decision. Both paths share
-                    // observations, not an imaginary independent damage simulation.
+                    // Record the actual credit decision; no secondary damage simulation.
                     if(rootFix3.mode()!=RootFix3Mode.LEGACY){
                         if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL)
                             rootFix3.finishActual(proofForSelection,evidenceTick,result.credited(),selection.records());
-                        rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),result.episodeGeneration(),
-                                result.credited(),result.reason().name(),proofForSelection,selection.verdictSummary(),credit.settings());
+                        rootFix3.recordActual(log,pair,evidenceTick,group.forcePeak(),result.episodeGeneration(),
+                                result.credited(),result.reason().name(),proofForSelection,selection.verdictSummary());
                     }
                     if(RogTrace.rejectEnabled())noteCreditDecision(pair,t,frame,result,creditPhaseBefore,creditExplain,selection,quality,saturatedPoll,fullPairArmed,previousContactTick);
                     RogTrace.episode(result.episodeGeneration());
@@ -1292,8 +1163,6 @@ public final class RealFixRuntimeBridge {
                         // Future voxel movement still requires separate exact
                         // axis/contact proof; do NOT round a diagonal normal.
                         boolean fVectorValid=nativeNormal.owners().size()==2;
-                        if(fVectorValid)directionApproved++;
-                        else directionUnknown++;
                         if(DETAIL_ENABLED&&VERF_ENABLED){ if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-DIRECTION] credit={} status={} reason={} " +
                                 "fVectorStatus={} fVectorReason={} gridAxisStatus={} " +
                                 "auditedPreFrames={} witnesses={} exactContact=false " +
@@ -1302,8 +1171,6 @@ public final class RealFixRuntimeBridge {
                                 witness.reason(),fVectorValid?"CORROBORATED":"UNKNOWN",nativeNormal.reason(),
                                 witness.owners().isEmpty()?"NONAXIAL_OR_UNVERIFIED":"AXIS_CORROBORATED",
                                 witness.auditedFrames(),witness.owners()); }
-                        if(previewMode!=PreviewMode.OFF)
-                            logCounts[1]=recordPreview(grant,materialSnapshot,targetMaterials,witness,now,logCounts[1],log);
                         if(worldCommit!=null) {
                             try {worldCommit.offer(grant,materialSnapshot,targetMaterials);}
                             catch(RuntimeException commitError) {
@@ -1569,28 +1436,6 @@ public final class RealFixRuntimeBridge {
                     NativeCollisionTelemetry.dropped(),NativeCollisionTelemetry.malformed(),
                     NativeCollisionTelemetry.nativeCapSaturatedPolls(),r2Audits,r2SkippedDuplicate,r2ShapeChecks,
                     com.physicaldestroydeform.diagnostics.SableContactQueue.dropped(),SableFrameCapture.preHistoryDropped(),repeatedDiagnosticGroupsSuppressed); }
-            if(previewMode!=PreviewMode.OFF){ if(RogTrace.legacySlot(LogSelection.Channel.DAMAGE)) log.info("[PDD-MATERIAL-PLAN] phase=SUMMARY targetsPlanned={} missingMaterialEvents={} " +
-                    "planRejected={} mode=PREVIEW_ONLY detail={} storedEntries={} fixedTotal={} " +
-                    "handledCredits={} duplicatePreview={} previewCapacityRejected={} " +
-                    "directionCorroborated={} directionUnknown={} previewFailures={} codecRoundTrips={} " +
-                    "codecRoundTripErrors={} applied=0 mutation=OFF",
-                    materialPlanned,materialMissing,materialRejected,previewMode,preview.size(),preview.fixedTotal(),
-                    preview.handledCredits(),preview.duplicates(),preview.capacityRejected(),
-                    directionApproved,directionUnknown,previewFailures,preview.roundTrips(),preview.roundTripErrors()); }
-            if(previewMode==PreviewMode.FULL) {
-                try {
-                    var bytes=preview.verifyPendingRoundTrip();
-                    if(bytes.isPresent()){ if(RogTrace.legacySlot(LogSelection.Channel.STORAGE)) log.info("[PDD-PREVIEW-CODEC] status=PASS entries={} bytes={} " +
-                                    "roundTrips={} fixedTotal={} schema={} corruptionVeto=PASS " +
-                                    "authoritative=false mutation=OFF",
-                            preview.size(),bytes.getAsInt(),preview.roundTrips(),preview.fixedTotal(),
-                            com.physicaldestroydeform.state.SparseStateCodec.SCHEMA_VERSION); }
-                }catch(RuntimeException invalid) {
-                    log.warn("[PDD-PREVIEW-CODEC] status=FAIL reason={} " +
-                            "roundTripErrors={} mutation=OFF",invalid.getClass().getSimpleName(),
-                            preview.roundTripErrors(),invalid);
-                }
-            }
             if(VERF_ENABLED) {
                 var evidence=forceCalibration.snapshot();
                 var settings=credit.settings();
@@ -1652,73 +1497,6 @@ public final class RealFixRuntimeBridge {
                 }
             }
         }catch(RuntimeException|LinkageError ignored){/* diagnostic only */}
-    }
-
-    private int recordPreview(ContactCreditLedger.Grant grant,MaterialRegistry.Snapshot materials,
-                              TargetMaterials targetMaterials,NativePlotDirection.Prepared.DirectionResult witness,
-                              long tick,int materialLines,Logger log) {
-        boolean fullTrace=previewMode==PreviewMode.FULL;
-        try {
-            boolean timePreview=LogSelection.enabled(LogSelection.Channel.PERF)&&fullTrace&&materialLines<MAX_MATERIAL_LOGS_PER_TICK;
-            long start=timePreview?System.nanoTime():0;
-            var result=preview.recordTargets(grant,materials.generation(),tick,
-                    targetMaterials::material,damageSettings,
-                    key->fullTrace?Optional.ofNullable(witness.owners().get(key.ownerSpace()+":"+key.ownerId()))
-                            :Optional.empty());
-            if(timePreview) {
-                materialLines++;
-                { if(RogTrace.legacySlot(LogSelection.Channel.PERF)) log.info("[PDD-MATERIAL-PERF] credit={} previewNanos={} targetsA={} targetsB={} status={} mutation=OFF",
-                        grant.id(),System.nanoTime()-start,grant.a().size(),grant.b().size(),result.status()); }
-            }
-            if(result.status()!=PreviewDamageLedger.ResultStatus.ACCEPTED) {
-                previewFailures++;
-                if(materialLines<MAX_MATERIAL_LOGS_PER_TICK&&(fullTrace||previewFailures==1)) {
-                    materialLines++;
-                    log.warn("[PDD-MATERIAL-PLAN] credit={} status={} " +
-                            "reason=PREVIEW_DEDUP_OR_BOUNDED_CAP mutation=OFF",grant.id(),result.status());
-                }
-                return materialLines;
-            }
-            var report=result.report();
-            materialPlanned+=report.plans().size();
-            if(report.missingMaterialQ()>0)materialMissing++;
-            if(materialLines>=MAX_MATERIAL_LOGS_PER_TICK)return materialLines;
-            materialLines++;
-            { if(RogTrace.legacySlot(LogSelection.Channel.DAMAGE)) log.info("[PDD-MATERIAL-PLAN] credit={} revision={} materialGeneration={} verifiedTargets={} " +
-                            "missingMaterialQ={} reservedQ={} absorbedQ={} directQ={} unusedPlannedQ={} " +
-                            "fixedIncrement={} directionWitnesses={} stress=INACTIVE plastic=INACTIVE " +
-                            "state=PREVIEW_ONLY committedDamage=0 previewEntries={} previewFixedBefore={} " +
-                            "previewFixedAfter={} previewUpdated={} mutation=OFF",
-                    report.creditId(),DamageModel.ALGORITHM_REVISION,report.materialGeneration(),report.plans().size(),
-                    report.missingMaterialQ(),grant.issuedQ(),report.absorbedQ(),report.directQ(),report.unusedPlannedQ(),
-                    report.fixedIncrementTotal(),witness.owners().size(),result.entries(),result.fixedBefore(),
-                    result.fixedAfter(),result.updatedTargets()); }
-            if(!fullTrace||materialLines>=MAX_MATERIAL_LOGS_PER_TICK)return materialLines;
-            int targetsLogged=Math.min(report.plans().size(),MAX_MATERIAL_LOGS_PER_TICK-materialLines-1);
-            for(int i=0;i<targetsLogged;i++) {
-                var target=report.plans().get(i);
-                var material=target.material();var planned=target.plan();
-                { if(RogTrace.legacySlot(LogSelection.Channel.DAMAGE)) log.info("[PDD-MATERIAL-TARGET] key={} H={} T={} D={} E={} unbreakable={} " +
-                                "Q={} absorbed={} direct={} plasticUnused={} stressUnused={} " +
-                                "rawDamage={} incrementFixed={} predictedDamage={} remainder={} " +
-                                "thresholdReached={} plasticPreview={} direction={} " +
-                                "applied=false reason=SHADOW_PREVIEW_ONLY mutation=OFF",
-                        target.key(),material.hardness(),material.threshold(),material.ductilityPercent(),
-                        material.elasticityPercent(),material.unbreakable(),planned.incomingQ(),
-                        planned.absorbedQ(),planned.directQ(),planned.plasticQ(),planned.stressQ(),
-                        planned.rawDamage(),planned.fixedIncrement(),planned.plannedDamageUnits(),
-                        planned.plannedRemainderU8(),planned.thresholdReached(),planned.plannedPlasticIncrement(),
-                        target.direction().map(Object::toString).orElse("UNKNOWN")); }
-            }
-            { if(RogTrace.legacySlot(LogSelection.Channel.DAMAGE)) log.info("[PDD-MATERIAL-TRACE] credit={} plannedTargets={} logged={} suppressed={} maxPerTick={} mutation=OFF",
-                    grant.id(),report.plans().size(),targetsLogged,report.plans().size()-targetsLogged,MAX_MATERIAL_LOGS_PER_TICK); }
-            return materialLines+targetsLogged+1;
-        }catch(RuntimeException invalidMaterialPlan) {
-            materialRejected++;
-            log.warn("[PDD-MATERIAL-PLAN] reason=PLAN_REJECTED " +
-                    "credit={} Q={} applied=false mutation=OFF",grant.id(),grant.issuedQ(),invalidMaterialPlan);
-            return materialLines;
-        }
     }
 
     private Map<SceneKey,ObservedTargets> callbackTargets(MinecraftServer server,List<RawObservation> callbacks) {
@@ -2175,7 +1953,6 @@ public final class RealFixRuntimeBridge {
             tracked.lastClearanceStatus=signature;tracked.lastClearanceStatusTick=now;
         }
     }
-    private record R4Probe(String status,int points,int candidateCells,int failedPoint,String detail) { }
     private static String sampleContact(List<NativeCollisionTelemetry.Contact> records) {
         if(records.isEmpty())return "NONE";
         var c=records.get(0);
@@ -2195,64 +1972,6 @@ public final class RealFixRuntimeBridge {
     private static String verifiedGap(Box a,Box b) {
         return a==null||b==null?"UNKNOWN":Double.toString(a.gap(b));
     }
-    private static void logVerfR4(Logger log,Tracked t,long now,long nativeTick,
-                                  Pair pair,R4Probe probe,int records,int before,int after,Box swept) {
-        if(!VERF_ENABLED)return;
-        String signature="R4:"+probe.status()+":"+probe.detail();
-        if(signature.equals(t.lastVerfR4) && now-t.lastVerfR4Tick<VERF_SAMPLE_TICKS)return;
-        { if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.info("[PDD-VERF-R4] nativeTick={} serverTick={} pair={}/{} reason={} detail={} " +
-                "sourceRecords={} sourcePoints={} candidateCells={} failedPointIndex={} " +
-                "tickBudgetBefore={} tickBudgetAfter={} sweptBounds={} credited=false mutation=OFF",
-                nativeTick,now,pair.a().stableKey(),pair.b().stableKey(),probe.status(),probe.detail(),
-                records,probe.points(),probe.candidateCells(),probe.failedPoint(),before,after,swept); }
-        t.lastVerfR4=signature;t.lastVerfR4Tick=now;
-    }
-    private static R4Probe probeWorldR4(MinecraftServer server,String dimension,Box moving,
-                                       List<NativeCollisionTelemetry.Contact> records,
-                                       int[] remainingChecks) {
-        // World-side native point is in the coordinate convention Sable itself
-        // uses for static BlockPos. Do not sample arbitrary ship AABB faces.
-        if(records.isEmpty())return new R4Probe("NATIVE_WORLD_POINT_MISSING",0,0,-1,"NONE");
-        // Do not fail merely because different native points occupy different
-        // contact regions. This is a bounded R4 diagnostic, NEVER Q authority.
-        var points=new ArrayList<FrameMath.Vec>(records.size());
-        for(var c:records) {
-            if(c.idA()==-1)
-                points.add(new FrameMath.Vec(c.contactAX(),c.contactAY(),c.contactAZ()));
-            else if(c.idB()==-1)
-                points.add(new FrameMath.Vec(c.contactBX(),c.contactBY(),c.contactBZ()));
-            else return new R4Probe("NOT_WORLD_COLLIDER",points.size(),0,-1,"NATIVE_SIDE_MISMATCH");
-        }
-        var candidates=RealFixBoundaryCandidates.nearContactPoints(moving,points,remainingChecks[0]);
-        if(candidates.reason()!=RealFixBoundaryCandidates.Reason.CANDIDATES)
-            return new R4Probe(candidates.reason().name(),points.size(),
-                    candidates.uniqueCells(),candidates.failedPointIndex(),candidates.detail());
-        int found=0;String sole="NONE";
-        for(ServerLevel level:server.getAllLevels()) {
-            if(!level.dimension().location().toString().equals(dimension))continue;
-            var c=SubLevelContainer.getContainer(level);
-            if(c==null)return new R4Probe("CONTAINER_MISSING",points.size(),candidates.uniqueCells(),-1,"NONE");
-            for(var block:candidates.blocks()) {
-                if(--remainingChecks[0]<0)return new R4Probe("TICK_CANDIDATE_LIMIT",points.size(),candidates.uniqueCells(),-1,"R4_TICK_BUDGET_EXHAUSTED");
-                BlockPos pos=new BlockPos(block.x(),block.y(),block.z());
-                try {
-                    if(!level.hasChunkAt(pos))continue;
-                    var chunk=new ChunkPos(pos);
-                    if(c.inBounds(chunk)||c.getPlot(chunk)!=null)continue;
-                    var state=level.getBlockState(pos);
-                    if(state.isAir()||state.getCollisionShape(level,pos).isEmpty())continue;
-                    found++;
-                    if(found>1)return new R4Probe("TARGET_MULTI_UNRESOLVED",points.size(),candidates.uniqueCells(),-1,"MULTIPLE_SOLID_BLOCKS");
-                    sole=block.x()+","+block.y()+","+block.z()+":"+
-                            BuiltInRegistries.BLOCK.getKey(state.getBlock());
-                }catch(RuntimeException skipped){return new R4Probe("R4_READ_ERROR",points.size(),candidates.uniqueCells(),-1,"BLOCK_READ_EXCEPTION");}
-            }
-            return new R4Probe(found==1?"PROVISIONAL_ONLY:"+sole:"TARGET_UNRESOLVED",
-                    points.size(),candidates.uniqueCells(),-1,"NONE");
-        }
-        return new R4Probe("DIMENSION_MISSING",points.size(),candidates.uniqueCells(),-1,"NONE");
-    }
-
     private static int worldRecords(Map<NativeEffectGroups.RuntimePair,List<NativeCollisionTelemetry.Contact>> records,int runtimeId){
         return runtimeId<0?0:records.getOrDefault(NativeEffectGroups.RuntimePair.of(-1,runtimeId),List.of()).size();
     }

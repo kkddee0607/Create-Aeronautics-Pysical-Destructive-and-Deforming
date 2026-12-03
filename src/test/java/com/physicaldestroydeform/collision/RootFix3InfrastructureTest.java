@@ -19,7 +19,7 @@ class RootFix3InfrastructureTest {
     @Test void distributionCountsEverySample(){var d=new RootFix3Distribution();for(int i=0;i<2048;i++)d.add(i,.01);assertEquals(2048,d.total());assertTrue(d.summary().contains("overwritten=1024"));}
     @Test void distributionRejectsNonfinite(){var d=new RootFix3Distribution();d.add(Double.NaN,0);assertEquals(0,d.total());assertEquals(1,d.nonfinite());}
     @Test void quantilesPreserveMedian(){assertEquals(2,RootFix3Distribution.quantile(new double[]{1,2,3},.5),1e-12);}
-    @Test void modeParsingNeverEnablesExperimentalForTypo(){assertEquals(RootFix3Mode.SHADOW,RootFix3Mode.parse("EXPERMENTAL"));}
+    @Test void modeParsingNeverEnablesExperimentalForTypo(){assertEquals(RootFix3Mode.LEGACY,RootFix3Mode.parse("EXPERMENTAL"));}
     @Test void calibratedStillNeedsVerifiedSkin(){assertFalse(new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.02,.06,.01,.01,false,true,true,true,true).experimentalReady());}
     @Test void readyConfigurationStillRequiresOptIn(){assertTrue(new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.02,.06,.01,.01,true,true,true,true,true).experimentalReady());}
     @Test void shapeRevisionMonotone(){long before=RootFix3ShapeRevision.current();RootFix3ShapeRevision.changed();assertTrue(RootFix3ShapeRevision.current()>before);}

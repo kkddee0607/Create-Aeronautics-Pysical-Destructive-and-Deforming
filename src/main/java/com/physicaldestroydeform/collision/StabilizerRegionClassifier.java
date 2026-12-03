@@ -22,7 +22,7 @@ public final class StabilizerRegionClassifier {
     public enum State { UNKNOWN, SEPARATED, APPROACHING, NEW_IMPACT, PERSISTENT_CONTACT, REIMPACT, TRANSFERRED_IMPACT, CONSUMED }
 
     /** Classification of one rootFix3 region decision. {@code consumedBefore}: this region
-     * already paid (real or virtual) an earlier impact. {@code transferProved}: an independent
+     * already paid an earlier impact. {@code transferProved}: an independent
      * origin impact was proved to reach this persistent contact (never inferred here). */
     public static State classify(RootFix3Continuity.Decision d,boolean consumedBefore,boolean transferProved){
         if(d==null)return State.UNKNOWN;
@@ -38,7 +38,7 @@ public final class StabilizerRegionClassifier {
     /** True for the states that may issue a NEW independent budget (a transfer draws on the origin). */
     public static boolean issuesBudget(State s){return s==State.NEW_IMPACT||s==State.REIMPACT;}
 
-    /** Bounded per-session region counters (SHADOW comparison; no authority). */
+    /** Bounded per-session region counters (actual evaluated region statistics; no authority). */
     public static final class Ledger {
         private static final int MAX_KEYS=256;
         private final EnumMap<State,Long> states=new EnumMap<>(State.class);

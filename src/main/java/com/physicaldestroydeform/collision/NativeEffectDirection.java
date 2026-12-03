@@ -133,7 +133,7 @@ public final class NativeEffectDirection {
     private static final java.util.concurrent.atomic.AtomicLong INTERVAL_VERIFIED=new java.util.concurrent.atomic.AtomicLong(),
             INTERVAL_REFUSED=new java.util.concurrent.atomic.AtomicLong();
     /** Legacy all-substep orientation gate failed. In EXPERIMENTAL the candidate-interval proof
-     * may still verify the direction; in other modes the outcome is only counted. */
+     * may still verify the direction; LEGACY does not run the alternate proof. */
     private static Result intervalFallback(GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> contacts,
                                            List<CollisionFrame.Snapshot> preFrames,Result effect){
         var stab=StabilizerSettings.current();

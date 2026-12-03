@@ -23,8 +23,8 @@ class RootFix3FixScenarioTest {
     private static final Pair PW=Pair.canonical("run",DIM,new Owner("PLOT:a",1),new Owner("WORLD:"+DIM,1));
     private static final Pair PP=Pair.canonical("run",DIM,new Owner("PLOT:a",1),new Owner("PLOT:b",1));
     /** Operator-calibrated fixture (scenario values only). */
-    private static final Thresholds CAL=new Thresholds(.02,.06,.01,.01,false,false);
-    private static final Thresholds PROV=Thresholds.provisional(RealFixBoundsEvidence.APPROACH_DELTA);
+    private static final Thresholds CAL=new Thresholds(.02,.06,.01,.01,false);
+    private static final Thresholds NARROW=new Thresholds(.001,RealFixBoundsEvidence.APPROACH_DELTA,.01,.01,false);
     private static final RootFix3Continuity.Key KEY=new RootFix3Continuity.Key(PW,"r1");
     private static Sample pre(long tick,int i,long epoch,double gap,double closing){
         return new Sample(tick,i,2,epoch,epoch,.025,gap,closing,closing,epoch==1?Double.NaN:0,epoch==1?Double.NaN:0);
@@ -35,22 +35,22 @@ class RootFix3FixScenarioTest {
     // 1. first impact; 4. high-speed penetration; legacy single-instant gap would refuse the latter.
     @Test void firstImpactAndFastPenetratingImpactAreApproved(){
         assertEquals(Verdict.APPROVED,eval(CAL,10,pre(10,0,1,.11,4),pre(10,1,2,.01,4),effect(10,-.01)).verdict());
-        var fast=eval(PROV,10,pre(9,0,1,.93,20.16),pre(9,1,2,.426,20.16),pre(10,0,3,-.077,20.16),pre(10,1,4,-.07,0),effect(10,-.07));
+        var fast=eval(NARROW,10,pre(9,0,1,.93,20.16),pre(9,1,2,.426,20.16),pre(10,0,3,-.077,20.16),pre(10,1,4,-.07,0),effect(10,-.07));
         assertEquals(Verdict.APPROVED,fast.verdict(),""+fast.reason());
         assertFalse(DcrtContactBatch.positiveCandidateGap(1-.077,1),"legacy 1/32 refuses the same impact (OVERLAP_AT_PRE)");
         assertEquals(.93,fast.maxPreContactGap(),1e-12,"largest separation before contact (calibration input)");
     }
     // 2. a real new impact whose earliest current-tick gap is below 1/32.
     @Test void newImpactBelowOneThirtySecondAtEarliestPre(){
-        var d=eval(PROV,10,pre(9,0,1,.12,2),pre(9,1,2,.07,2),pre(10,0,3,.02,2),pre(10,1,4,-.005,2),effect(10,-.01));
+        var d=eval(NARROW,10,pre(9,0,1,.12,2),pre(9,1,2,.07,2),pre(10,0,3,.02,2),pre(10,1,4,-.005,2),effect(10,-.01));
         assertEquals(Verdict.APPROVED,d.verdict(),""+d.reason());
         assertFalse(DcrtContactBatch.positiveCandidateGap(1.02,1));
     }
     // 3. slow approach crossing the (touch, separation] band already in the previous tick.
     @Test void slowApproachThroughTheBandIsNotOldContact(){
-        var d=eval(PROV,10,pre(9,0,1,.04,.4),pre(9,1,2,.03,.4),pre(10,0,3,.02,.4),pre(10,1,4,.01,.4),effect(10,0));
+        var d=eval(NARROW,10,pre(9,0,1,.04,.4),pre(9,1,2,.03,.4),pre(10,0,3,.02,.4),pre(10,1,4,.01,.4),effect(10,0));
         assertEquals(Verdict.APPROVED,d.verdict(),""+d.reason());
-        assertEquals(Reason.NOT_CLOSING,eval(PROV,10,pre(9,0,1,.04,.1),pre(9,1,2,.03,.1),pre(10,0,3,.02,.1),pre(10,1,4,.01,.1),effect(10,0)).reason(),"0.15 gate unchanged");
+        assertEquals(Reason.NOT_CLOSING,eval(NARROW,10,pre(9,0,1,.04,.1),pre(9,1,2,.03,.1),pre(10,0,3,.02,.1),pre(10,1,4,.01,.1),effect(10,0)).reason(),"0.15 gate unchanged");
     }
     // 5 & 13. re-impact after a fresh separation; the same separation evidence is never reused.
     @Test void reimpactNeedsFreshSeparationAndEvidenceIsConsumedOnce(){
@@ -67,7 +67,7 @@ class RootFix3FixScenarioTest {
         var lin=new Sample(10,0,2,1,1,.025,.11,.05,4,Double.NaN,Double.NaN);
         var hit=new Sample(10,1,2,2,1,.025,.01,.05,4,0,0);
         assertEquals(Reason.NOT_CLOSING,new RootFix3Continuity().evaluate(KEY,List.of(lin,hit),10,CAL,true).reason());
-        var point=new Thresholds(.02,.06,.01,.01,true,false);
+        var point=new Thresholds(.02,.06,.01,.01,true);
         assertTrue(new RootFix3Continuity().evaluate(KEY,List.of(lin,hit),10,point,true).approved());
     }
     // 7. independent regions of one Pair keep independent ledgers.
@@ -78,30 +78,30 @@ class RootFix3FixScenarioTest {
     }
     // 8-10. resting support, sustained compression, wall sliding.
     @Test void restingCompressionAndSlidingAreNotNewImpacts(){
-        assertEquals(Verdict.REJECTED,eval(PROV,10,pre(9,0,1,0,0),pre(9,1,2,0,0),pre(10,0,3,0,0),pre(10,1,4,0,0),effect(10,0)).verdict());
-        assertEquals(Verdict.REJECTED,eval(PROV,10,pre(9,0,1,-.03,.1),pre(9,1,2,-.04,.1),pre(10,0,3,-.05,.1),pre(10,1,4,-.05,.1),effect(10,-.05)).verdict());
+        assertEquals(Verdict.REJECTED,eval(NARROW,10,pre(9,0,1,0,0),pre(9,1,2,0,0),pre(10,0,3,0,0),pre(10,1,4,0,0),effect(10,0)).verdict());
+        assertEquals(Verdict.REJECTED,eval(NARROW,10,pre(9,0,1,-.03,.1),pre(9,1,2,-.04,.1),pre(10,0,3,-.05,.1),pre(10,1,4,-.05,.1),effect(10,-.05)).verdict());
         assertEquals(Verdict.REJECTED,eval(CAL,10,pre(10,0,1,0,3),pre(10,1,2,0,3),effect(10,0)).verdict());
     }
     // 11. jitter: small positive gaps never prove separation; at a tiny probe value they are a bounce.
     @Test void microVibrationIsNotSeparation(){
         Sample[] jitter={pre(9,0,1,0,0),pre(9,1,2,.006,.3),pre(10,0,3,0,.3),pre(10,1,4,.004,0),effect(10,0)};
-        assertEquals(Verdict.REJECTED,eval(PROV,10,jitter).verdict());
-        var tiny=eval(PROV.withSeparation(1.0/256),10,jitter);
+        assertEquals(Verdict.REJECTED,eval(NARROW,10,jitter).verdict());
+        var tiny=eval(new Thresholds(.001,1.0/256,.01,.01,false),10,jitter);
         assertNotEquals(Verdict.APPROVED,tiny.verdict(),""+tiny.reason());
     }
     // 12. penetration correction pushes out (separating motion): not an approach.
     @Test void penetrationCorrectionOpeningIsNotAnImpact(){
-        var d=eval(PROV,10,pre(9,0,1,-.06,-.5),pre(9,1,2,.04,-.5),pre(10,0,3,.035,-.1),pre(10,1,4,.0,.2),effect(10,0));
+        var d=eval(NARROW,10,pre(9,0,1,-.06,-.5),pre(9,1,2,.04,-.5),pre(10,0,3,.035,-.1),pre(10,1,4,.0,.2),effect(10,0));
         assertNotEquals(Verdict.APPROVED,d.verdict(),""+d.reason());
     }
     // 14. separation evidence older than one tick has expired.
     @Test void separationOutsideTheOneTickLookbackExpired(){
-        var d=eval(PROV,10,pre(8,0,1,.3,4),pre(8,1,2,.2,4),pre(9,0,3,.03,4),pre(9,1,4,.02,4),pre(10,0,5,.01,4),pre(10,1,6,0,4),effect(10,0));
+        var d=eval(NARROW,10,pre(8,0,1,.3,4),pre(8,1,2,.2,4),pre(9,0,3,.03,4),pre(9,1,4,.02,4),pre(10,0,5,.01,4),pre(10,1,6,0,4),effect(10,0));
         assertEquals(Reason.NO_VERIFIED_SEPARATION,d.reason());
     }
     // 15. first record lost to the native cap, contact continues: never a late new impact.
     @Test void missedFirstRecordThenSustainedContactIsOldContact(){
-        var d=eval(PROV,10,pre(9,0,1,.3,12),pre(9,1,2,-.05,12),pre(10,0,3,-.04,.5),pre(10,1,4,-.04,.5),effect(10,-.04));
+        var d=eval(NARROW,10,pre(9,0,1,.3,12),pre(9,1,2,-.05,12),pre(10,0,3,-.04,.5),pre(10,1,4,-.04,.5),effect(10,-.04));
         assertEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,d.reason());
         assertEquals(Verdict.REJECTED,d.verdict());
     }
@@ -126,24 +126,24 @@ class RootFix3FixScenarioTest {
         assertTrue(RootFix3ShapeRevision.changedSince(DIM,5,5,5,mid),"unknown-position change resets everything older");
         // A shape change in the previous tick truncates history: the separation before it is gone.
         var old=new Sample(9,0,2,1,1,.025,.3,4,4,Double.NaN,Double.NaN,Kind.PRE,false);
-        var d=eval(PROV,10,old,pre(9,1,2,.02,4),pre(10,0,3,.01,4),pre(10,1,4,0,4),effect(10,0));
+        var d=eval(NARROW,10,old,pre(9,1,2,.02,4),pre(10,0,3,.01,4),pre(10,1,4,0,4),effect(10,0));
         assertEquals(Reason.NO_VERIFIED_SEPARATION,d.reason());
         var now=new Sample(10,0,2,3,1,.025,.01,4,4,0,0,Kind.PRE,false);
-        assertEquals(Reason.SHAPE_EPOCH_CHANGED,eval(PROV,10,pre(9,0,1,.3,4),pre(9,1,2,.2,4),now,pre(10,1,4,0,4)).reason());
+        assertEquals(Reason.SHAPE_EPOCH_CHANGED,eval(NARROW,10,pre(9,0,1,.3,4),pre(9,1,2,.2,4),now,pre(10,1,4,0,4)).reason());
     }
     // 18. missing/misordered PRE and an effect pose out of place.
     @Test void preGapsAndEffectOrderAreUncertain(){
-        assertEquals(Reason.PRE_MISSING_OR_DUPLICATE,eval(PROV,10,pre(9,0,1,.3,4),pre(10,0,3,.01,4),pre(10,1,4,0,4)).reason());
-        assertEquals(Reason.PRE_EFFECT_ORDER_UNCERTAIN,eval(PROV,10,pre(9,0,1,.3,4),pre(9,1,2,.2,4),effect(9,0),pre(10,0,3,.01,4),pre(10,1,4,0,4)).reason());
+        assertEquals(Reason.PRE_MISSING_OR_DUPLICATE,eval(NARROW,10,pre(9,0,1,.3,4),pre(10,0,3,.01,4),pre(10,1,4,0,4)).reason());
+        assertEquals(Reason.PRE_EFFECT_ORDER_UNCERTAIN,eval(NARROW,10,pre(9,0,1,.3,4),pre(9,1,2,.2,4),effect(9,0),pre(10,0,3,.01,4),pre(10,1,4,0,4)).reason());
     }
     // 19. the record's substep is unknown: every possible contact instant must satisfy the proof.
     @Test void unknownContactSubstepIsNeverResolvedFavourably(){
-        var d=eval(PROV,10,pre(9,0,1,.22,4),pre(9,1,2,.12,4),pre(10,0,3,.02,4),pre(10,1,4,0,0),effect(10,-.5));
+        var d=eval(NARROW,10,pre(9,0,1,.22,4),pre(9,1,2,.12,4),pre(10,0,3,.02,4),pre(10,1,4,0,0),effect(10,-.5));
         assertEquals(Verdict.UNCERTAIN,d.verdict());assertEquals(Reason.CONTACT_TIME_AMBIGUOUS,d.reason());
         assertTrue(d.candidates().stream().anyMatch(c->c.outcome()==Reason.NEW_IMPACT));
         assertTrue(d.candidates().stream().anyMatch(c->c.outcome()==Reason.ARRIVAL_UNPROVED));
         // With an effect pose, a record whose witnesses stayed apart all tick is contradictory.
-        assertEquals(Reason.NO_CONTACT_COMPATIBLE_INSTANT,eval(PROV,10,pre(10,0,1,.5,4),pre(10,1,2,.4,4),effect(10,.3)).reason());
+        assertEquals(Reason.NO_CONTACT_COMPATIBLE_INSTANT,eval(NARROW,10,pre(10,0,1,.5,4),pre(10,1,2,.4,4),effect(10,.3)).reason());
     }
     // 20. normal/rotation frames: the manifold instant is found among PRE poses (diagnostic only).
     @Test void normalTimeFitFindsTheManifoldInstantWithoutAdmitting(){
@@ -161,45 +161,45 @@ class RootFix3FixScenarioTest {
     }
     // 21-22. NaN/Infinity, zero dt, degenerate thresholds and zero displacement.
     @Test void nonFiniteAndDegenerateInputsNeverApprove(){
-        assertEquals(Reason.NONFINITE_VALUE,eval(PROV,10,pre(10,0,1,.11,4),pre(10,1,2,.01,4),effect(10,Double.NaN)).reason());
-        assertEquals(Reason.CALIBRATION_MISSING,eval(new Thresholds(.06,.06,.01,.01,false,false),10,pre(10,0,1,.11,4),pre(10,1,2,.01,4)).reason());
-        assertEquals(Reason.CALIBRATION_MISSING,eval(new Thresholds(.02,.06,Double.NaN,.01,false,false),10,pre(10,0,1,.11,4),pre(10,1,2,.01,4)).reason());
+        assertEquals(Reason.NONFINITE_VALUE,eval(NARROW,10,pre(10,0,1,.11,4),pre(10,1,2,.01,4),effect(10,Double.NaN)).reason());
+        assertEquals(Reason.CALIBRATION_MISSING,eval(new Thresholds(.06,.06,.01,.01,false),10,pre(10,0,1,.11,4),pre(10,1,2,.01,4)).reason());
+        assertEquals(Reason.CALIBRATION_MISSING,eval(new Thresholds(.02,.06,Double.NaN,.01,false),10,pre(10,0,1,.11,4),pre(10,1,2,.01,4)).reason());
         var body=body(new Pose(new Vec(0,0,0),new Vec(0,0,0),new Vec(1,1,1),0,0,0,1),new Vec(1,0,0),new Vec(0,0,0));
         assertEquals("DT_UNKNOWN",KinematicCheck.compare(body,body,0).problem());
         var still=KinematicCheck.compare(body,body,.025);
         assertTrue(still.usable());assertTrue(Double.isFinite(still.errV2()));
     }
-    // 23-25. LEGACY inert; SHADOW provisional decisions can never authorize; SHADOW authority is legacy.
-    @Test void legacyIsInertAndShadowProvisionalNeverAuthorizes(){
+    // 23-25. LEGACY inert; unverified decisions can never authorize.
+    @Test void legacyIsInertAndUnverifiedProofNeverAuthorizes(){
         var legacy=new RootFix3Evaluator(settings(RootFix3Mode.LEGACY),false);
         legacy.begin(1,List.of());
         assertEquals("LEGACY_OFF",legacy.evaluate(null,PW,List.of(record(1)),1,true,false,true,true).reason());
         assertNull(new RootFix3Evaluator(settings(RootFix3Mode.LEGACY),false).thresholds());
-        var shadow=new RootFix3Evaluator(settings(RootFix3Mode.SHADOW),false);
-        assertTrue(shadow.thresholds().provisional());
+        var unverified=new RootFix3Evaluator(settings(RootFix3Mode.EXPERIMENTAL),false,StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));
+        assertNull(unverified.thresholds());
         var c=new NativeCollisionTelemetry.Contact(7,-1,500,0,-1,0,0,1,0,0,0,0,0,0,0,DIM,10,null,null);
         var approved=new RootFix3Continuity.Decision(Verdict.APPROVED,Reason.NEW_IMPACT,1,.1,0,4,0,0,2);
-        var provisional=new RootFix3Evaluator.Report(Map.of(c,approved),List.of(),Verdict.APPROVED,"NEW_APPROVED",1,0,false,true,true);
-        assertTrue(provisional.approved());assertFalse(provisional.permits(c),"provisional SHADOW approval is comparison only");
-        var calibrated=new RootFix3Evaluator.Report(Map.of(c,approved),List.of(),Verdict.APPROVED,"NEW_APPROVED",1,0,false,true,false);
+        var missing=unverified.evaluate(null,PW,List.of(c),10,true,false,true,true);
+        assertEquals("CALIBRATION_MISSING",missing.reason());assertFalse(missing.permits(c),"unverified evidence must not authorize");
+        var calibrated=new RootFix3Evaluator.Report(Map.of(c,approved),List.of(),Verdict.APPROVED,"NEW_APPROVED",1,0,false,true);
         assertTrue(calibrated.permits(c));
-        // The SHADOW bridge passes no report to DCRT: the legacy entry is byte-for-byte the null overload.
+        // The LEGACY bridge passes no report to DCRT: the legacy entry is byte-for-byte the null overload.
         var pair=Pair.canonical("run","d",new Owner("PLOT:a",1),new Owner("WORLD:d",0));
         var recs=List.of(new NativeCollisionTelemetry.Contact(7,-1,500,0,1,0,0,-1,0,0,0,0,0,0,0,"d",1,null,null,true));
         var a=DcrtContactBatch.select(null,pair,recs,List.of(),1,2,true,false,Settings.provisional(),new DirectionalContactRegions(),x->fail());
         var b=DcrtContactBatch.select(null,pair,recs,List.of(),1,2,true,false,Settings.provisional(),new DirectionalContactRegions(),x->fail(),null);
         assertEquals(a.incompleteCause(),b.incompleteCause());assertEquals(a.authorized(),b.authorized());
     }
-    // 26. independent SHADOW budget: support pairs do not spend it; candidates are capped per tick.
+    // 26. real continuous-proof budget: support pairs do not spend it; candidates are capped per tick.
     @Test void independentBudgetIsSpentOnlyByCandidates(){
-        var e=new RootFix3Evaluator(settings(RootFix3Mode.SHADOW),false);
+        var e=new RootFix3Evaluator(new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.02,.06,.01,.01,true,true,true,true,true),false,StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));
         e.begin(5,List.of());
         for(int i=0;i<50;i++)assertEquals("NOT_A_NEW_IMPACT_CANDIDATE",e.evaluate(null,plotWorld(i),List.of(record(5)),5,true,false,true,false).reason());
         for(int i=0;i<RootFix3Evaluator.MAX_PAIR_PROBES_PER_TICK;i++)
             assertEquals("PRE_HISTORY_INCOMPLETE",e.evaluate(null,plotWorld(100+i),List.of(record(5)),5,true,false,true,true).reason());
         assertEquals(Verdict.BUDGET_EXHAUSTED,e.evaluate(null,plotWorld(999),List.of(record(5)),5,true,false,true,true).verdict());
         assertEquals(1,e.ledger().get("BUDGET","INDEPENDENT_PAIR_BUDGET"));
-        assertEquals(50,e.ledger().get("COMPARE","NOT_COMPARABLE|NOT_A_NEW_IMPACT_CANDIDATE"));
+        assertEquals(50,e.ledger().get("ADMISSION","NOT_A_NEW_IMPACT_CANDIDATE"));
         e.begin(6,List.of());
         assertEquals("PRE_HISTORY_INCOMPLETE",e.evaluate(null,plotWorld(999),List.of(record(6)),6,true,false,true,true).reason(),"budget resets per tick");
     }
@@ -263,10 +263,10 @@ class RootFix3FixScenarioTest {
     }
     @Test void ledgerCountsCompletelyAndMarksDeltas(){
         var l=new RootFix3Ledger();
-        for(int i=0;i<5;i++)l.count("COMPARE","LEGACY_REJECTED/NEW_APPROVED");
-        l.markNow();l.count("COMPARE","LEGACY_REJECTED/NEW_APPROVED");
-        assertEquals(6,l.get("COMPARE","LEGACY_REJECTED/NEW_APPROVED"));
-        assertTrue(l.delta().getFirst().contains("LEGACY_REJECTED/NEW_APPROVED:1"));
+        for(int i=0;i<5;i++)l.count("ACTUAL","CREDITED|NEW_APPROVED");
+        l.markNow();l.count("ACTUAL","CREDITED|NEW_APPROVED");
+        assertEquals(6,l.get("ACTUAL","CREDITED|NEW_APPROVED"));
+        assertTrue(l.delta().getFirst().contains("CREDITED|NEW_APPROVED:1"));
         for(int i=0;i<RootFix3Ledger.MAX_KEYS+10;i++)l.count("X","k"+i);
         assertTrue(l.keyOverflow()>0);assertTrue(l.get("X","OTHER_REASONS")>0);
         for(int i=1;i<=3000;i++)l.sample("gap",i);

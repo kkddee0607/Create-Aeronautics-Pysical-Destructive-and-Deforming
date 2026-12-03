@@ -1,11 +1,15 @@
-# PDD 0.6.1-stabilizerFix-solomonSolve — Physical Destructive and Deforming
+# PDD 0.6.1-stabilizerFix-solomonSolve2 — Physical Destructive and Deforming
 
-**개발 검증 후보: `0.6.1-stabilizerFix-solomonSolve` (IDS 1.0.14 §44).** SHADOW 결과의 검증된 기하 증거를 EXPERIMENTAL의 실제 DCRT 피해 경로에 연결한다. 기존 물리 보정값이 없으면 연속 PRE 수치 판정은 비교 전용이며, 실제 피해는 기존 승인 계약 및 새 SAT 기하 대안으로 처리한다. 신규 물리 수치는 확정하지 않는다.
-- [통합설계서 1.0.14](docs/PDD-1.0.14-Integrated-Design-Specification.md) · [변경·검증 보고](docs/verification/PDD-0.6.1-stabilizerFix-solomonSolve.md)
-- 기존 1,102개 JUnit 유지, 신규 15개 추가(총 1117개). 실제 Gradle/JUnit은 사용자 실행 대상.
-- 실제 시험: `-Dpdd.rootfix3.mode=EXPERIMENTAL -Dpdd.logs=ALL -Dpdd.rog.enabled=true -Dpdd.diagnostics.mode=DEBUG -Dpdd.rootfix3.diagnostics=true -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072 -Dpdd.rootfix3.summaryTicks=200`
-- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-stabilizerFix-solomonSolve.jar` 단 하나. 백업 월드로 시험. 기존 저장 형식 유지.
-- 기존 SHADOW/LEGACY와 기능별 해제 스위치는 회귀/비교 목적상 유지. 이전 버전은 아래 역사적 기록이다.
+**현재 개발 검증 후보: `0.6.1-stabilizerFix-solomonSolve2` (IDS 1.0.15 §45).** SHADOW 병렬 평가, 가상 피해 및 R4 미리보기 제거. 기본 EXPERIMENTAL은 실제 피해 경로이며, 보정이 부족한 연속 PRE 증명은 실행하지 않고 검증된 기존 DCRT와 SAT 분리 증명을 사용한다. LEGACY는 실제 구형 피해 처리 호환 모드다. 이전 SHADOW 값은 LEGACY로 해석한다.
+- [통합설계서 1.0.15](docs/PDD-1.0.15-Integrated-Design-Specification.md) · [검증 보고](docs/verification/PDD-0.6.1-stabilizerFix-solomonSolve2.md) · [필수 배포 검증 규약](docs/PDD-RELEASE-VERIFICATION-RULES.md)
+- JUnit 선언 1100개: 기존 1117개 중 폐기 기능 테스트 19개 제거, 신규 2개 추가. 실제 빌드/JUnit은 사용자 검증 대상.
+- 사용자 실행: `./gradlew clean test --no-daemon`, `./gradlew build --no-daemon` (전체·집중 ON/OFF·실제 모드 및 정적 검사).
+- JVM: `-Dpdd.rootfix3.mode=EXPERIMENTAL -Dpdd.logs=ALL -Dpdd.rog.enabled=true -Dpdd.diagnostics.mode=DEBUG -Dpdd.rootfix3.diagnostics=true -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072 -Dpdd.rootfix3.summaryTicks=200`
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-stabilizerFix-solomonSolve2.jar` 단 하나. 백업 월드 사용. 저장 스키마 유지. 과거 README의 모드/명령은 현재 실행 규약이 아니다.
+
+---
+
+## 역사적 배포 기록 (현재 실행 규약 아님)
 
 **이전 테스트 후보: `0.6.1-rootFix3-fix3`.** fix2 GitHub Actions에서 JUnit 1건이 실패한 원인을 수정했습니다. Native의 실제 접촉 substep이 없을 때 첫 접촉 이후 EFFECT 자세가 물리적으로 도달 불가능한 깊이까지 관통한 경우에도 승인되던 경로를 차단합니다. 충격 전 속도로 첫 접촉을 검증하는 fix2 개선은 유지합니다. [검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix3.md).
 - **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix3.jar` 단 하나. 실제 Gradle/JUnit과 인게임은 사용자 검증 대상입니다.
