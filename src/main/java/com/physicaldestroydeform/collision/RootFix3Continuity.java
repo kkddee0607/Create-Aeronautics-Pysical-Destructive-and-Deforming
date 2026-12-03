@@ -322,6 +322,8 @@ final class RootFix3Continuity {
         s.lastSeenEpoch=Math.max(s.lastSeenEpoch,latestEpoch);
         if(virtualOrRealGrant && decision.approved())s.lastConsumedEpoch=Math.max(s.lastConsumedEpoch,decision.separatedEpoch());
     }
+    /** stabilizerFix: this region already paid (real or virtual) an earlier impact. */
+    boolean consumedBefore(Key key){var st=states.get(key);return st!=null&&st.lastConsumedEpoch>=0;}
     void prune(long now){states.entrySet().removeIf(e->e.getValue().lastSeenTick>=0&&e.getValue().lastSeenTick<now-20);}
     /** Owner removed or regenerated: its ledger entries can never be presented again. */
     void invalidateOwner(String owner){states.keySet().removeIf(k->k.pair().a().stableKey().equals(owner)||k.pair().b().stableKey().equals(owner));}

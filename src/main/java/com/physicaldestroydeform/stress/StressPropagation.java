@@ -14,12 +14,19 @@ public final class StressPropagation {
     // Both sides of a propagated Grant may project into the same Plot service.
     // This is a source-root bound, NOT an increase to derived node or tick budgets.
     public static final int MAX_ROOTS=2*com.physicaldestroydeform.collision.ForcePropagation.MAX_NODES_PER_SIDE;
-    public record Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse) {
+    /** {@code rootResponse}: S1 first-wave receiver response. {@code parcelMerge}: S2
+     * (stabilizerFix, IDS 1.0.13 §43.11) re-routes a share that would re-enter a planned
+     * node to the parent's unvisited receivers once, instead of closing it as a loop. */
+    public record Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse,boolean parcelMerge) {
         // Old callers and old durable reservations retain S0.
         public Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks){
-            this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,false);
+            this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,false,false);
         }
-        public Policy withRootResponse(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,enabled);}
+        public Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse){
+            this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,false);
+        }
+        public Policy withRootResponse(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,enabled,parcelMerge);}
+        public Policy withParcelMerge(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,enabled);}
         public Policy {
             if(maxDepth<1||maxDepth>16||maxNodes<1||maxNodes>4096
                     ||maxNodesPerTick<1||maxNodesPerTick>4096||!Double.isFinite(minQ)
@@ -27,6 +34,7 @@ public final class StressPropagation {
                 throw new IllegalArgumentException("invalid bounded stress policy");
         }
         public static Policy defaults(){return new Policy(4,128,512,1.0/256,1200);}
+        public String label(){return (rootResponse?"S1":"S0")+(parcelMerge?"+S2_PARCEL":"");}
     }
     /** Owner includes dimension, owner space, UUID and generation, never runtime body ID. */
     public record Cell(String owner,int x,int y,int z) implements Comparable<Cell> {
@@ -116,6 +124,7 @@ public final class StressPropagation {
         private final Map<Cell,Integer> derivedDepth=detailEnabled?new HashMap<>():null;
         private final EnumMap<UnusedDetail,Double> unusedDetail=detailEnabled?new EnumMap<>(UnusedDetail.class):null;
         private int directionFallbacks;
+        private final StressParcel.Ledger parcels=new StressParcel.Ledger();
         private double depthDeferred,nodeDeferred;
         private final NavigableMap<Cell,Arrival> frontier=new TreeMap<>(),next=new TreeMap<>();
         private final List<PlannedNode> plans=new ArrayList<>();
@@ -281,6 +290,9 @@ public final class StressPropagation {
             double weights=edges.stream().mapToDouble(Edge::weight).sum();
             if(weights==0){close(Unused.NO_NEIGHBOR,q);return;}
             double remaining=q,remainingWeight=weights;
+            // S2: shares refused only because their receiver is already planned.
+            double reentry=0;UnusedDetail reentryWhy=null;
+            List<Edge> receivers=policy.parcelMerge()?new ArrayList<>(edges.size()):null;
             for(Edge edge:edges){
                 if(edge.weight==0)continue;
                 double amount=remainingWeight==edge.weight?remaining:Math.min(remaining,q*(edge.weight/weights));
@@ -294,7 +306,9 @@ public final class StressPropagation {
                 }
                 if(visited.contains(edge.node.cell)||emitter!=null&&(!policy.rootResponse()||!rootEmission)){
                     int visitedAt=detailEnabled?derivedDepth.getOrDefault(edge.node.cell,0):0;
-                    closeLoop(visitedAt==0?UnusedDetail.ROOT_REENTRY:visitedAt==depth?UnusedDetail.SAME_LEVEL_BACKEDGE:UnusedDetail.EARLIER_DEPTH_REENTRY,amount);
+                    var why=visitedAt==0?UnusedDetail.ROOT_REENTRY:visitedAt==depth?UnusedDetail.SAME_LEVEL_BACKEDGE:UnusedDetail.EARLIER_DEPTH_REENTRY;
+                    if(policy.parcelMerge()){reentry+=amount;if(reentryWhy==null)reentryWhy=why;}
+                    else closeLoop(why,amount);
                     continue;
                 }
                 // minQ is tested only AFTER same-depth merging, not independently per incoming edge.
@@ -302,9 +316,30 @@ public final class StressPropagation {
                 Arrival old=output.get(edge.node.cell);
                 if(old!=null&&!old.expected.equals(edge.node)){
                     close(Unused.STALE_NODE,old.q+amount);output.remove(edge.node.cell);
-                }else output.merge(edge.node.cell,arrival,Arrival::merge);
+                }else {output.merge(edge.node.cell,arrival,Arrival::merge);if(receivers!=null)receivers.add(edge);}
             }
             if(remaining>0)close(Unused.BELOW_MIN_Q,remaining);
+            if(reentry>0)deliverParcels(reentry,reentryWhy,direction,receivers,output);
+        }
+        /** S2: deliver the unspent re-entry share ONCE to this parent's accepted, unvisited
+         * receivers (same weights). No receiver: the legacy loop closure. Never recursive. */
+        private void deliverParcels(double q,UnusedDetail why,Direction direction,List<Edge> receivers,NavigableMap<Cell,Arrival> output){
+            double weights=0;
+            for(Edge e:receivers)if(output.containsKey(e.node.cell))weights+=e.weight;
+            if(!(weights>0)){closeLoop(why,q);return;}
+            double sent=0;int left=0;
+            for(Edge e:receivers)if(output.containsKey(e.node.cell))left++;
+            for(Edge e:receivers){
+                Arrival old=output.get(e.node.cell);
+                if(old==null)continue;
+                double amount=--left==0?q-sent:Math.min(q-sent,q*(e.weight/weights));
+                if(amount<=0)continue;
+                var parcel=new StressParcel(seeds.isEmpty()?"":seeds.getFirst().node.cell.owner(),e.node.cell,e.node.cell,parcels.nextId(),amount,depth);
+                if(!parcels.accept(parcel))throw new IllegalStateException("stress parcel applied twice");
+                output.merge(e.node.cell,new Arrival(e.node,amount,direction,false),Arrival::merge);
+                sent+=amount;
+            }
+            if(q-sent>0)closeLoop(why,q-sent);
         }
         private void closeLoop(UnusedDetail why,double q){if(q>0){unused.merge(Unused.LOOP_OR_LATE_UNUSED,q,Double::sum);if(detailEnabled)unusedDetail.merge(why,q,Double::sum);}}
         private void close(Unused why,double q){if(q>0){
@@ -314,6 +349,9 @@ public final class StressPropagation {
         }}
         public Map<UnusedDetail,Double> unusedBreakdown(){return detailEnabled?Map.copyOf(unusedDetail):Map.of();}
         public int directionFallbacks(){return directionFallbacks;}
+        /** S2 parcel delivery totals (stabilizerFix); zero for S0/S1. */
+        public double parcelDeliveredQ(){return parcels.deliveredQ();}
+        public int parcelCount(){return parcels.parcels();}
         public double depthDeferred(){return depthDeferred;}
         public double nodeDeferred(){return nodeDeferred;}
         public Ledger ledger(){

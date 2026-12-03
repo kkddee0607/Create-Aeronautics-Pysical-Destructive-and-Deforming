@@ -1,6 +1,12 @@
-# PDD 0.6.1-rootFix3-fix3 — Physical Destructive and Deforming
+# PDD 0.6.1-stabilizerFix — Physical Destructive and Deforming
 
-**현재 테스트 후보: `0.6.1-rootFix3-fix3`.** fix2 GitHub Actions에서 JUnit 1건이 실패한 원인을 수정했습니다. Native의 실제 접촉 substep이 없을 때 첫 접촉 이후 EFFECT 자세가 물리적으로 도달 불가능한 깊이까지 관통한 경우에도 승인되던 경로를 차단합니다. 충격 전 속도로 첫 접촉을 검증하는 fix2 개선은 유지합니다. [검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix3.md).
+**현재 테스트 후보: `0.6.1-stabilizerFix` (IDS 1.0.13).** rootFix3-fix3 위에서 충돌 판정 경계를 안정화했습니다. Pair 안 Native record를 Region 단위로 독립 평가하고(16개 상한으로 Pair 전체를 거부하지 않음, 승인 Region은 다른 record의 불확정에 덮이지 않음), SAT 15축 간격 하한, 후보 구간 법선 검증, 대각 지배 면, 1회 발행 F/Q 원장, Stress S2 parcel 재진입을 추가했습니다. **기본 SHADOW에서는 실제 피해가 기존 경로 그대로**이며 새 판정은 `[PDD-STABILIZER-*]` 원장에만 남습니다. 실제 경로 변경은 EXPERIMENTAL에서만 일어납니다. 보정되지 않은 새 수치는 도입하지 않았습니다. [통합설계서 1.0.13](docs/PDD-1.0.13-Integrated-Design-Specification.md) · [변경·검증 보고](docs/verification/PDD-0.6.1-stabilizerFix.md).
+- 제작 환경 `./gradlew test`: 1,102개 통과(기존 1,047 + 신규 55). 인게임 검증은 사용자 대상입니다.
+- 기능별 끄기: `-Dpdd.stabilizer.<regionBatch|satGeometry|candidateIntervalNormal|diagonalFaces|stressParcels|partialAuthority|legacyCandidateDiscovery>=false`.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-stabilizerFix.jar` 단 하나. 기존 설치 JAR 동시 사용 금지. 월드 저장 형식 변경 없음.
+
+
+**이전 테스트 후보: `0.6.1-rootFix3-fix3`.** fix2 GitHub Actions에서 JUnit 1건이 실패한 원인을 수정했습니다. Native의 실제 접촉 substep이 없을 때 첫 접촉 이후 EFFECT 자세가 물리적으로 도달 불가능한 깊이까지 관통한 경우에도 승인되던 경로를 차단합니다. 충격 전 속도로 첫 접촉을 검증하는 fix2 개선은 유지합니다. [검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix3.md).
 - **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix3.jar` 단 하나. 실제 Gradle/JUnit과 인게임은 사용자 검증 대상입니다.
 
 

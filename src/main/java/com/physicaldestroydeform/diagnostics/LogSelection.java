@@ -36,6 +36,25 @@ public final class LogSelection {
         if(flag.test("pdd.traceSublevelPackets"))result.add(Channel.NETWORK);
         return result;
     }
+    /** stabilizerFix (IDS 1.0.13 §43.16): what was actually configured at startup: the raw JVM
+     * property, the parsed channels, unknown tokens and which legacy switch decided. */
+    public static String startupReport(){
+        return startupReport(System.getProperty("pdd.logs"),Boolean::getBoolean,ACTIVE);
+    }
+    static String startupReport(String raw,java.util.function.Predicate<String> flag,java.util.Set<Channel> active){
+        var unknown=new java.util.ArrayList<String>();
+        boolean off=false;
+        if(raw!=null)for(String token:raw.split(",")){
+            String value=token.trim().toUpperCase(Locale.ROOT);
+            if(value.isEmpty())continue;
+            if(value.equals("OFF")){off=true;continue;}
+            if(value.equals("ALL"))continue;
+            try{Channel.valueOf(value);}catch(IllegalArgumentException bad){unknown.add(token.trim());}
+        }
+        String source=raw!=null?"PDD_LOGS_PROPERTY":flag.test("pdd.rog.enabled")?"LEGACY_PDD_ROG_ENABLED":"LEGACY_FLAGS_OR_DEFAULT_OFF";
+        return "raw="+(raw==null?"<unset>":"\""+raw+"\"")+" source="+source+" off="+off+" unknownTokens="+unknown
+                +" channels="+active+" separator=COMMA_ONLY";
+    }
     public static boolean enabled(Channel channel){return ACTIVE.contains(channel);}
     public static boolean any(){return !ACTIVE.isEmpty();}
     public static String summary(){return ACTIVE.toString();}

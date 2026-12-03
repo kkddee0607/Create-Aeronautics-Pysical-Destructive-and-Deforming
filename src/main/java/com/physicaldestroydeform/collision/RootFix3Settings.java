@@ -33,6 +33,21 @@ public record RootFix3Settings(RootFix3Mode mode,double contactTolerance,double 
     public boolean experimentalReady() {
         return evidenceReady() && operatorApproved;
     }
+    /** stabilizerFix (IDS 1.0.13 §43.15): straight-line evidence. The angular-velocity FRAME is
+     * only needed by the contact-point (rotational) closing speed; the angular residual uses
+     * |omega| and is frame independent. Without the frame verification the linear closing
+     * proof may still authorize; the rotational path stays blocked. */
+    public boolean linearEvidenceReady() {
+        return calibrated() && skinVerified && velocityVerified && shapeMutationCoverageVerified;
+    }
+    public boolean linearExperimentalReady() {
+        return linearEvidenceReady() && operatorApproved;
+    }
+    /** Which proof families EXPERIMENTAL may currently use. */
+    public String featureStatus() {
+        return "linear="+(linearExperimentalReady()?"READY":"BLOCKED")+",rotational="+(experimentalReady()?"READY":"BLOCKED")
+                +",unmet="+unmet();
+    }
     public String unmet() {
         if(!calibrated())return "UNCALIBRATED_CONTACT_OR_MOTION_TOLERANCE";
         if(!skinVerified)return "CONTACT_SKIN_NOT_VERIFIED";

@@ -130,6 +130,15 @@ final class BilateralContactSurface {
                     candidates.add(new Frame(a,b,x,y,localA,localB));
                 }
                 if(RogTrace.sample(Stage.R03,"FEATURE_RESOLUTION"))RogTrace.detail(Stage.R03,"FEATURE_RESOLUTION","axesA={} axesB={} pairs={} patch={} authority=GEOMETRY_ONLY",axesA.size(),axesB.size(),candidates.size(),localPatch);
+                // stabilizerFix §43.8.2 (EXPERIMENTAL): between 41.4 and 48.6 degrees the witness
+                // can lie on several exposed faces. A face pair that dominates the native normals by
+                // more than the legacy opposition tolerance is the contact face; an exact tie stays
+                // ambiguous (never an arbitrary choice).
+                if(!shapes.budgetExhausted()&&candidates.size()>1&&StabilizerSettings.current().diagonalFacesAuthority()){
+                    var chosen=dominantFace(candidates,rawA,rawB);
+                    if(chosen!=null){candidates.clear();candidates.add(chosen);
+                        if(RogTrace.sample(Stage.R03,"STABILIZER_DIAGONAL_FACE"))RogTrace.detail(Stage.R03,"STABILIZER_DIAGONAL_FACE","chosenA={} chosenB={} authority=EXPERIMENTAL_GEOMETRY",chosen.inwardA(),chosen.inwardB());}
+                }
                 if(shapes.budgetExhausted()||candidates.size()!=1)return null;
                 aa=candidates.getFirst().inwardA();bb=candidates.getFirst().inwardB();
             }
@@ -168,6 +177,18 @@ final class BilateralContactSurface {
             if(found)out.add(axis);
         }
         return List.copyOf(out);
+    }
+    /** The candidate whose outward faces best match BOTH native (outward, owner-local) normals,
+     * if it beats every other candidate by more than {@code 1-FACE_OPPOSITION}; else null. */
+    static Frame dominantFace(List<Frame> candidates,FrameMath.Vec rawA,FrameMath.Vec rawB){
+        Frame best=null;double bestScore=Double.NEGATIVE_INFINITY,second=Double.NEGATIVE_INFINITY;
+        for(var f:candidates){
+            double score=Math.min(outward(f.inwardA()).dot(rawA),outward(f.inwardB()).dot(rawB));
+            if(!Double.isFinite(score))return null;
+            if(score>bestScore){second=bestScore;bestScore=score;best=f;}
+            else if(score>second)second=score;
+        }
+        return best!=null&&bestScore-second>1-FACE_OPPOSITION?best:null;
     }
     private static FrameMath.Vec outward(MovePlan.SignedAxes axis){
         return new FrameMath.Vec(-axis.x(),-axis.y(),-axis.z());

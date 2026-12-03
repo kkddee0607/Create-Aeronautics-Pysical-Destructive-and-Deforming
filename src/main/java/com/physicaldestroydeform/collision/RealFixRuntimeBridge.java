@@ -632,7 +632,11 @@ public final class RealFixRuntimeBridge {
                     if(RogTrace.eventSlot(Stage.R05,"PENDING_RESUMED"))RogTrace.detail(Stage.R05,"PENDING_RESUMED","pair={}/{} originTick={} nativeTick={} records={} quality={} ageTicks={}",
                             pair.a().stableKey(),pair.b().stableKey(),resumed.originTick(),resumed.nativeTick(),resumed.records().size(),resumed.quality(),now-resumed.originTick());
                 }
-                if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&!rootFix3Settings.experimentalReady()){
+                // stabilizerFix §43.15: with partial authority, an EXPERIMENTAL server whose calibration
+                // is incomplete keeps the legacy proof (1/32 PRE separation) instead of refusing every
+                // Pair; the continuous proof is used only by the proof families that ARE verified.
+                final boolean newProofAuthority=rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&rootFix3.authorityThresholds();
+                if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&!rootFix3Settings.experimentalReady()&&!rootFix3.stabilizer().partialAuthorityActive()){
                     contacted.add(pair);zero++;
                     observeUnknown(pair,t,now,true,true,"ROOTFIX3_UNVERIFIED_"+rootFix3Settings.unmet());
                     if(RogTrace.periodic(Stage.R05,"ROOTFIX3_EXPERIMENTAL_BLOCKED"))RogTrace.detail(Stage.R05,"ROOTFIX3_EXPERIMENTAL_BLOCKED",
@@ -659,7 +663,7 @@ public final class RealFixRuntimeBridge {
                     // EXPERIMENTAL: a candidate whose independent proof ran out of budget keeps its ORIGINAL
                     // evidence in the existing bounded pending queue instead of being lost or approved
                     // (its slot is spent, as for any failed precise evaluation).
-                    if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL&&isNewCandidate&&resumed==null
+                    if(newProofAuthority&&isNewCandidate&&resumed==null
                             &&newProof.verdict()==RootFix3Continuity.Verdict.BUDGET_EXHAUSTED)deferPair=true;
                 }
                 final RootFix3Evaluator.Report proofForSelection=newProof;
@@ -680,7 +684,7 @@ public final class RealFixRuntimeBridge {
                 try {
                     selection=DcrtContactBatch.select(server,pair,evidence,evidencePre,evidenceTick,now,sourceComplete,fullPairArmed,credit.settings(),t.regionHistory,
                             track->gapRequests.add(new GapRequest(pair,track)),
-                            rootFix3.mode()==RootFix3Mode.EXPERIMENTAL?proofForSelection:null);
+                            newProofAuthority?proofForSelection:null);
                 }catch(RuntimeException invalid){
                     gapRequests.subList(gapRequestStart,gapRequests.size()).clear();
                     observeUnknown(pair,t,now,true,true,"DCRT_SELECTION_EXCEPTION_"+invalid.getClass().getSimpleName());

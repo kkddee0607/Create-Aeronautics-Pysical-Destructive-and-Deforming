@@ -41,7 +41,7 @@ import org.slf4j.LoggerFactory;
 @Mod(PhysicalDestroyDeform.MOD_ID)
 public final class PhysicalDestroyDeform {
     public static final String MOD_ID = "physical_destroy_deform";
-    public static final String BUILD_VERSION = "0.6.1-rootFix3-fix3";
+    public static final String BUILD_VERSION = "0.6.1-stabilizerFix";
     private static final Logger LOGGER = LoggerFactory.getLogger(PhysicalDestroyDeform.class);
     private final AcceptanceReport acceptanceReport = new AcceptanceReport();
     private final RealFixRuntimeBridge bridge = new RealFixRuntimeBridge();
@@ -87,6 +87,8 @@ public final class PhysicalDestroyDeform {
         if(catwalk!=null){ if(RogTrace.legacySlot(LogSelection.Channel.COPYCAT)) LOGGER.info("[PDD-COPYCAT] phase=REGISTRY id={} blockRegistered={} itemRegistered={} authority=NONE",
                 catwalk,net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(catwalk),net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(catwalk)); }
         LOGGER.info("[PDD-ROOTFIX3] phase=START {} modeLockedUntilRestart=true",bridge.rootFix3Status());
+        LOGGER.info("[PDD-LOGS] phase=START {}",LogSelection.startupReport());
+        LOGGER.info("[PDD-STABILIZER] phase=START {}",com.physicaldestroydeform.collision.StabilizerSettings.current().summary());
         bridge.loadPreview(event.getServer(), LOGGER);
         try {
             worldCommit=new WorldCommitService(event.getServer(),
@@ -122,7 +124,7 @@ public final class PhysicalDestroyDeform {
             WorldBlockMutationTracker.attachPlot(null);
             LOGGER.error("[PDD-STRESS-LEDGER] phase=START status=HALTED reason=JOURNAL_INIT_FAILED mutations=OFF",unsafeStressJournal);
         }
-        LOGGER.info("[PDD-0.6.1] phase=START revision=0.6.1-rootFix3-fix3 CONTACT_ELASTIC_ALPHA04_PERSISTENT_CONTACT bridge=READ_ONLY nativeScalar=GAME_FORCE_PROXY " +
+        LOGGER.info("[PDD-0.6.1] phase=START revision=0.6.1-stabilizerFix CONTACT_ELASTIC_ALPHA04_PERSISTENT_CONTACT bridge=READ_ONLY nativeScalar=GAME_FORCE_PROXY " +
                 "newNativeABI=NOT_REQUIRED customNullCallback=DISABLED faceRecovery=EXACT_PLUS_PAIRED_LOCAL_GAME_PATCH worldMutation={} plotMutation={} ",
                 worldCommit==null?"DISABLED":"WORLD_STATIC_ONLY",plotCommit==null?"DISABLED":"SABLE_PLOT");
     }
@@ -159,6 +161,7 @@ public final class PhysicalDestroyDeform {
         WorldBlockMutationTracker.attach(null);WorldBlockMutationTracker.attachPlot(null);
         clean&=cleanup("plot",()->{if(plotCommit!=null)try{plotCommit.stop();}finally{plotCommit=null;}});
         LOGGER.info("[PDD-ROOTFIX3] phase=STOP {}",bridge.rootFix3Summary());
+        LOGGER.info("[PDD-STABILIZER] phase=STOP {}",com.physicaldestroydeform.collision.NativeEffectDirection.intervalSummary());
         clean&=cleanup("rootfix3-ledger",()->bridge.rootFix3Report("STOP"));
         clean&=cleanup("bridge",bridge::clear);
         clean&=cleanup("material-cache",TargetMaterials::clearSession);

@@ -121,14 +121,76 @@ public final class NativeEffectDirection {
             if(c.idA()>=0 && !verified.computeIfAbsent(
                     new FrameKey(c.idA(),c.frameA(),c.dimension(),c.serverTick()),
                     k->sameLinearFrameAcrossSubsteps(k.id(),k.frame(),k.dimension(),k.tick(),preFrames)))
-                return unknown("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED");
+                return intervalFallback(pair,contacts,preFrames,result);
             if(c.idB()>=0 && !verified.computeIfAbsent(
                     new FrameKey(c.idB(),c.frameB(),c.dimension(),c.serverTick()),
                     k->sameLinearFrameAcrossSubsteps(k.id(),k.frame(),k.dimension(),k.tick(),preFrames)))
-                return unknown("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED");
+                return intervalFallback(pair,contacts,preFrames,result);
         }
         return result;
     }
+    // ------------------------------------------------ stabilizerFix §43.8.1
+    private static final java.util.concurrent.atomic.AtomicLong INTERVAL_VERIFIED=new java.util.concurrent.atomic.AtomicLong(),
+            INTERVAL_REFUSED=new java.util.concurrent.atomic.AtomicLong();
+    /** Legacy all-substep orientation gate failed. In EXPERIMENTAL the candidate-interval proof
+     * may still verify the direction; in other modes the outcome is only counted. */
+    private static Result intervalFallback(GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> contacts,
+                                           List<CollisionFrame.Snapshot> preFrames,Result effect){
+        var stab=StabilizerSettings.current();
+        if(!stab.evaluates()||!stab.candidateIntervalNormal())return unknown("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED");
+        var interval=verifyNormalAtCandidateInterval(pair,contacts,preFrames,effect);
+        (interval.owners().isEmpty()?INTERVAL_REFUSED:INTERVAL_VERIFIED).incrementAndGet();
+        if(!stab.candidateIntervalNormalAuthority()||interval.owners().isEmpty())return unknown("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED");
+        return interval;
+    }
+    /** stabilizerFix (IDS 1.0.13 §43.8.1): the record has no substep, so EVERY PRE instant of its
+     * tick is a possible contact time. At each such instant both owner-local native normals are
+     * transformed with THAT instant's poses; they must still oppose within the unchanged .98
+     * bound. If every possible explanation agrees, the owner-local direction (which never depends
+     * on the pose) is verified, however far the bodies rotated together. No most-favourable instant
+     * is chosen: one disagreeing instant refuses. */
+    static Result verifyNormalAtCandidateInterval(GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> contacts,
+                                                  List<CollisionFrame.Snapshot> preFrames,Result effect){
+        if(effect==null||effect.owners().isEmpty())return effect==null?unknown("NO_NATIVE_WITNESSES"):effect;
+        if(preFrames==null||preFrames.isEmpty())return unknown("MISSING_PRE_SOLVER_POSE");
+        int instants=0;
+        for(var c:contacts){
+            int seen=0;
+            Vec localA,localB;
+            try{localA=new Vec(c.ax(),c.ay(),c.az()).unit();localB=new Vec(c.bx(),c.by(),c.bz()).unit();}
+            catch(IllegalArgumentException invalid){return unknown("NONFINITE_OR_INVALID_NATIVE_NORMAL");}
+            for(var s:preFrames){
+                if(s==null||s.phase()!=CollisionFrame.Phase.PRE_SOLVER||s.serverTick()!=c.serverTick()||!c.dimension().equals(s.dimension()))continue;
+                FrameMath.Pose pa=prePose(c.idA(),c.frameA(),s),pb=prePose(c.idB(),c.frameB(),s);
+                if((c.idA()!=-1&&pa==null)||(c.idB()!=-1&&pb==null))return unknown("CANDIDATE_INTERVAL_POSE_MISSING");
+                try{
+                    Vec wa=c.idA()==-1?localA:pa.toWorldNormal(localA);
+                    Vec wb=c.idB()==-1?localB:pb.toWorldNormal(localB);
+                    if(wa.dot(wb)>-MIN_OPPOSING_COS)return unknown("CANDIDATE_INTERVAL_NORMALS_DISAGREE");
+                }catch(IllegalArgumentException invalid){return unknown("CANDIDATE_INTERVAL_POSE_INVALID");}
+                seen++;
+            }
+            if(seen==0)return unknown("NO_PRE_SUBSTEP_FOR_TICK");
+            instants+=seen;
+        }
+        var owners=new HashMap<String,ForcePropagation.Orientation>();
+        for(var e:effect.owners().entrySet())owners.put(e.getKey(),new ForcePropagation.Orientation(e.getValue().inward(),
+                e.getValue().evidence()+"_CANDIDATE_INTERVAL"));
+        return new Result(owners,effect.reason()+"_CANDIDATE_INTERVAL_"+instants,effect.corroboratedRecords(),effect.meanResultant(),effect.minimumAlignment());
+    }
+    /** The unique PRE body pose of a Plot runtime id (same UUID and scale as the effect frame). */
+    private static FrameMath.Pose prePose(int id,NativeCollisionTelemetry.OwnerFrame frame,CollisionFrame.Snapshot s){
+        if(id==-1)return null;
+        if(frame==null||frame.pose()==null||!frame.pose().valid())return null;
+        CollisionFrame.Body match=null;
+        for(var b:s.bodies())if(b.runtimeId()==id){if(match!=null)return null;match=b;}
+        if(match==null||!frame.uuid().equals(match.plotId())||match.pose()==null||!match.pose().valid())return null;
+        var e=frame.pose().scale();var p=match.pose().scale();
+        if(!sameScale(e.x(),p.x())||!sameScale(e.y(),p.y())||!sameScale(e.z(),p.z()))return null;
+        return match.pose();
+    }
+    /** Session counters (verified/refused candidate-interval fallbacks), any mode. */
+    public static String intervalSummary(){return "candidateIntervalVerified="+INTERVAL_VERIFIED.get()+" candidateIntervalRefused="+INTERVAL_REFUSED.get();}
     private static boolean sameLinearFrameAcrossSubsteps(int id,
                    NativeCollisionTelemetry.OwnerFrame frame,String dimension,long tick,
                    List<CollisionFrame.Snapshot> snapshots) {

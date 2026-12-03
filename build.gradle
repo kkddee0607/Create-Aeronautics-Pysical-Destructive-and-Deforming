@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-rootFix3-fix3'
+version = '0.6.1-stabilizerFix'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-rootFix3-fix3'
+            'PDD-Revision': '0.6.1-stabilizerFix'
         ])
     }
 }
@@ -92,7 +92,9 @@ jar {
             ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFix3FixScenarioTest', 'collision.RootFix3LatestMainDefectTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
              'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
-             'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest'].each {
+             'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest',
+             'collision.StabilizerContactBatchTest', 'collision.ContactGeometryProofTest', 'collision.ImpactAuthorityLedgerTest', 'collision.StabilizerMotionTest',
+             'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'stress.StabilizerStressParcelTest', 'diagnostics.StabilizerLogStartupTest'].each {
                 includeTestsMatching "com.physicaldestroydeform.${it}"
             }
         }
@@ -171,3 +173,13 @@ tasks.register('rootFix3FixCheck') {
     dependsOn tasks.named('rootFix3Check')
 }
 tasks.named('check') { dependsOn tasks.named('rootFix3FixCheck') }
+
+// stabilizerFix (IDS 1.0.13 §43): per-region Native evaluation, SAT geometry, candidate-interval
+// normal, diagonal faces, F/Q ledger, S2 stress parcels and mode gating. Same complete
+// full/focused/static gate; the Stabilizer* fixtures also run in the focused ON/OFF JVMs above.
+tasks.register('stabilizerFixCheck') {
+    group = 'verification'
+    description = 'stabilizerFix: complete existing gate plus stabilizer fixtures in diagnostics ON/OFF JVMs'
+    dependsOn tasks.named('rootFix3FixCheck')
+}
+tasks.named('check') { dependsOn tasks.named('stabilizerFixCheck') }

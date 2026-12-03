@@ -719,6 +719,44 @@ final class DcrtContactBatch {
      * This cannot claim historical shapes across a mutation epoch. */
     static RootFix3Probe continuousProbe(Pair pair,Contact record,List<CollisionFrame.Snapshot> history,
                                         OwnerResolver.NativeAuditBatch batch) {
+        return continuousProbe(pair,record,history,batch,null);
+    }
+    /** stabilizerFix (IDS 1.0.13 §43.6) geometry counters. {@code null} = legacy projection only. */
+    static final class GeometryStats {
+        long projected,satTests,satRaised,satSeparatedOnly,satUnknown,satNoAxis;
+        String brief(){return "projected="+projected+" satTests="+satTests+" satRaisedGap="+satRaised+" satOnlySeparation="+satSeparatedOnly
+                +" satNoSeparatingAxis="+satNoAxis+" satUnknown="+satUnknown;}
+    }
+    /** SAT refinement band: above it every threshold already sees separation (the legacy 0.25
+     * re-arm distance). A work bound only; SAT can only RAISE a sound lower bound. */
+    static final double SAT_REFINE_BELOW=0.25;
+    /** Projected gap, refined by the composite 15-axis SAT proof when {@code stats!=null}. */
+    static double instantGap(List<Witness> a,List<Witness> b,Pose pa,Pose pb,Vec inward,GeometryStats stats){
+        double projected=projectedGap(a,b,pa,pb,inward);
+        if(stats==null)return projected;
+        stats.projected++;
+        if(!Double.isFinite(projected)||projected>=SAT_REFINE_BELOW)return projected;
+        var boxesA=orientedBoxes(a,pa);var boxesB=orientedBoxes(b,pb);
+        if(boxesA==null||boxesB==null){stats.satUnknown++;return projected;}
+        var sat=ContactGeometryProof.testSeparatingAxes(boxesA,boxesB);stats.satTests++;
+        switch(sat.status()){
+            case UNKNOWN -> stats.satUnknown++;
+            case NO_SEPARATING_AXIS -> stats.satNoAxis++;
+            case SEPARATED -> {if(sat.bound()>projected){stats.satRaised++;if(projected<=0)stats.satSeparatedOnly++;}}
+        }
+        return ContactGeometryProof.refinedGap(projected,sat);
+    }
+    private static List<ContactGeometryProof.OrientedBox> orientedBoxes(List<Witness> side,Pose pose){
+        var out=new ArrayList<ContactGeometryProof.OrientedBox>();
+        for(var w:side)for(var box:w.boxes()){
+            if(out.size()>=ContactGeometryProof.MAX_COMPONENTS_PER_SIDE)return null;
+            out.add(ContactGeometryProof.OrientedBox.of(new Vec(w.pos().getX()+box.minX,w.pos().getY()+box.minY,w.pos().getZ()+box.minZ),
+                    new Vec(w.pos().getX()+box.maxX,w.pos().getY()+box.maxY,w.pos().getZ()+box.maxZ),pose));
+        }
+        return out;
+    }
+    static RootFix3Probe continuousProbe(Pair pair,Contact record,List<CollisionFrame.Snapshot> history,
+                                        OwnerResolver.NativeAuditBatch batch,GeometryStats geometry) {
         if(pair==null||record==null||history==null||history.size()<2||batch==null)
             return RootFix3Probe.invalid("NO_NATIVE_OR_PRE");
         var n=NativeEffectDirection.verify(pair,List.of(record));
@@ -770,7 +808,7 @@ final class DcrtContactBatch {
                     observations.clear();prior=null;continue;
                 }
                 Vec world=pa.toWorldNormal(inward);
-                double gap=projectedGap(a,b,pa,pb,inward);
+                double gap=instantGap(a,b,pa,pb,inward,geometry);
                 double lin=RootFix3Probe.closing(ba,bb,world,ca,cb,false);
                 double point=RootFix3Probe.closing(ba,bb,world,ca,cb,true);
                 double motion=Double.NaN,angular=Double.NaN;
@@ -795,7 +833,7 @@ final class DcrtContactBatch {
             if(prior!=null&&prior.serverTick()==record.serverTick()&&prior.clock().index()==prior.clock().count()-1){
                 Pose ea=effectPose(record,sa==1),eb=effectPose(record,sb==1);
                 if(ea!=null&&eb!=null){
-                    double effectGap=projectedGap(a,b,ea,eb,inward);
+                    double effectGap=instantGap(a,b,ea,eb,inward,geometry);
                     var last=observations.getLast();
                     if(Double.isFinite(effectGap))observations.add(new RootFix3Continuity.Sample(record.serverTick(),prior.clock().count(),prior.clock().count(),
                             prior.epoch(),prior.shapeRevision(),prior.clock().secondsPerStep(),effectGap,Double.NaN,Double.NaN,Double.NaN,Double.NaN,
