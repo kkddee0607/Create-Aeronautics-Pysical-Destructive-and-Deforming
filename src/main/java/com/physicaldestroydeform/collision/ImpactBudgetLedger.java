@@ -78,7 +78,7 @@ public final class ImpactBudgetLedger {
         if(!Double.isFinite(amount)||amount<0)return new Outcome(Status.INVALID_AMOUNT,null);
         if(amount>b.free()+EPS)return new Outcome(Status.INSUFFICIENT_BUDGET,null);
         if(b.open.size()>=MAX_RESERVATIONS_PER_TOKEN)return new Outcome(Status.CAPACITY,null);
-        var r=new Reservation(token,nextReservation++,use,key==null?"":key,Math.min(amount,b.free()));
+        var r=new Reservation(token,nextReservation++,use,key==null?"":key,Math.min(amount,Math.max(0,b.free())));
         b.open.put(r.id(),r);b.reserved+=r.amount();b.verify();
         return new Outcome(Status.ISSUED,r);
     }
@@ -96,7 +96,10 @@ public final class ImpactBudgetLedger {
         if(r==null)return Status.UNKNOWN_TOKEN;
         var b=budgets.get(r.token());
         if(b==null)return Status.UNKNOWN_TOKEN;
-        if(b.open.remove(r.id())==null)return Status.ALREADY_SETTLED;
+        var original=b.open.get(r.id());
+        if(original==null)return Status.ALREADY_SETTLED;
+        if(!original.equals(r))return Status.INVALID_AMOUNT;
+        b.open.remove(r.id());
         if(!Double.isFinite(consumed)||!Double.isFinite(absorbed)||consumed<0||absorbed<0||consumed+absorbed>r.amount()+EPS){
             // Refuse the receipt but never lose the reservation: everything returns unspent.
             b.reserved-=r.amount();if(keepPending)b.pending+=r.amount();else b.unused+=r.amount();b.verify();

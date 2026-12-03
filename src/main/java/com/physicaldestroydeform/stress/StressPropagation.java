@@ -212,7 +212,7 @@ public final class StressPropagation {
                     while((ready=readyRoots.remove(seedIndex))!=null){
                         Seed canonical=seeds.get(seedIndex++);
                         if(ready.reason!=null)close(ready.reason,canonical.q);
-                        else distribute(canonical.q,canonical.direction,ready.edges,frontier,true);
+                        else distribute(canonical.node.cell,canonical.q,canonical.direction,ready.edges,frontier,true);
                     }
                 }
             }
@@ -242,7 +242,7 @@ public final class StressPropagation {
                 plans.add(new PlannedNode(a.expected,depth,a.q,p));
                 absorbed+=p.absorbedQ();direct+=p.directQ();plastic+=p.plasticQ();
                 if(p.status()==DamageModel.Status.UNBREAKABLE_UNUSED)close(Unused.DENIED,a.q);
-                else distribute(p.stressQ(),a.direction,edges,next,false);
+                else distribute(a.expected.cell,p.stressQ(),a.direction,edges,next,false);
                 // A node already queued at this depth wins over a later-depth arrival.
                 // next is filtered at the barrier, including contributions queued before it was visited.
                 if(frontier.isEmpty())barrier();
@@ -283,7 +283,7 @@ public final class StressPropagation {
             }
             return out;
         }
-        private void distribute(double q,Direction direction,List<Edge> edges,NavigableMap<Cell,Arrival> output,boolean rootEmission){
+        private void distribute(Cell source,double q,Direction direction,List<Edge> edges,NavigableMap<Cell,Arrival> output,boolean rootEmission){
             if(q==0)return;
             // A small parent/seed contribution may join other parents at the next
             // level. Apply minQ only when that complete level is processed.
@@ -319,22 +319,22 @@ public final class StressPropagation {
                 }else {output.merge(edge.node.cell,arrival,Arrival::merge);if(receivers!=null)receivers.add(edge);}
             }
             if(remaining>0)close(Unused.BELOW_MIN_Q,remaining);
-            if(reentry>0)deliverParcels(reentry,reentryWhy,direction,receivers,output);
+            if(reentry>0)deliverParcels(source,reentry,reentryWhy,direction,receivers,output);
         }
         /** S2: deliver the unspent re-entry share ONCE to this parent's accepted, unvisited
          * receivers (same weights). No receiver: the legacy loop closure. Never recursive. */
-        private void deliverParcels(double q,UnusedDetail why,Direction direction,List<Edge> receivers,NavigableMap<Cell,Arrival> output){
+        private void deliverParcels(Cell source,double q,UnusedDetail why,Direction direction,List<Edge> receivers,NavigableMap<Cell,Arrival> output){
             double weights=0;
-            for(Edge e:receivers)if(output.containsKey(e.node.cell))weights+=e.weight;
+            for(Edge e:receivers)if(output.containsKey(e.node.cell)&&output.get(e.node.cell).expected.equals(e.node))weights+=e.weight;
             if(!(weights>0)){closeLoop(why,q);return;}
             double sent=0;int left=0;
-            for(Edge e:receivers)if(output.containsKey(e.node.cell))left++;
+            for(Edge e:receivers)if(output.containsKey(e.node.cell)&&output.get(e.node.cell).expected.equals(e.node))left++;
             for(Edge e:receivers){
                 Arrival old=output.get(e.node.cell);
-                if(old==null)continue;
+                if(old==null||!old.expected.equals(e.node))continue;
                 double amount=--left==0?q-sent:Math.min(q-sent,q*(e.weight/weights));
                 if(amount<=0)continue;
-                var parcel=new StressParcel(seeds.isEmpty()?"":seeds.getFirst().node.cell.owner(),e.node.cell,e.node.cell,parcels.nextId(),amount,depth);
+                var parcel=new StressParcel(seeds.isEmpty()?"":seeds.getFirst().node.cell.owner(),source,e.node.cell,parcels.nextId(),amount,depth);
                 if(!parcels.accept(parcel))throw new IllegalStateException("stress parcel applied twice");
                 output.merge(e.node.cell,new Arrival(e.node,amount,direction,false),Arrival::merge);
                 sent+=amount;

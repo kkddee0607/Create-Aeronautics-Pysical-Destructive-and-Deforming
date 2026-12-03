@@ -38,7 +38,7 @@ final class RootFix3Evaluator {
     static final long DETAIL_INTERVAL_TICKS=Math.max(1,Long.getLong("pdd.rootfix3.detailIntervalTicks",100L));
     /** Diagnostics (rest/kinematic samplers, detail lines). Default: contact or native log channel. */
     static final boolean DIAGNOSTICS=Boolean.parseBoolean(System.getProperty("pdd.rootfix3.diagnostics",
-            Boolean.toString(LogSelection.enabled(LogSelection.Channel.CONTACT)||LogSelection.enabled(LogSelection.Channel.NATIVE))));
+            Boolean.toString(RootFix3Mode.configured()==RootFix3Mode.EXPERIMENTAL||LogSelection.enabled(LogSelection.Channel.CONTACT)||LogSelection.enabled(LogSelection.Channel.NATIVE))));
     private final RootFix3Settings settings;
     private final boolean diagnostics;
     // ---- stabilizerFix (IDS 1.0.13 §43): region batch, geometry, classification, virtual F/Q ledger
@@ -73,16 +73,16 @@ final class RootFix3Evaluator {
     RootFix3Mode mode(){return settings.mode();}
     /** Thresholds used now: calibrated+attested values, else SHADOW provisional, else none. */
     RootFix3Continuity.Thresholds thresholds(){
-        if(settings.evidenceReady())return RootFix3Continuity.Thresholds.of(settings);
-        // stabilizerFix §43.15: the linear proof family may run without the angular-frame
-        // attestation; Thresholds.of keeps pointClosing=false (no rotational closing speed).
-        if(mode()==RootFix3Mode.EXPERIMENTAL&&stabilizer.partialAuthorityActive()&&settings.linearEvidenceReady())
+        if(mode()==RootFix3Mode.LEGACY)return null;
+        if(mode()==RootFix3Mode.SHADOW&&settings.evidenceReady())return RootFix3Continuity.Thresholds.of(settings);
+        if(mode()==RootFix3Mode.EXPERIMENTAL&&(settings.experimentalReady()||stabilizer.partialAuthorityActive()&&settings.linearExperimentalReady()))
             return RootFix3Continuity.Thresholds.of(settings);
-        return mode()==RootFix3Mode.SHADOW?RootFix3Continuity.Thresholds.provisional(RealFixBoundsEvidence.APPROACH_DELTA):null;
+        // Uncalibrated real mode still collects comparison evidence; never promotes provisional decisions.
+        return mode()==RootFix3Mode.SHADOW||stabilizer.partialAuthorityActive()?RootFix3Continuity.Thresholds.provisional(RealFixBoundsEvidence.APPROACH_DELTA):null;
     }
     /** True when this evaluator's decisions may replace the legacy 1/32 proof (calibrated,
      * non-provisional thresholds of at least the linear proof family). */
-    boolean authorityThresholds(){var t=thresholds();return t!=null&&!t.provisional();}
+    boolean authorityThresholds(){var t=thresholds();return mode()==RootFix3Mode.EXPERIMENTAL&&t!=null&&!t.provisional();}
     String modeStatus(){
         var t=thresholds();
         return settings.mode()+" calibrated="+settings.calibrated()+" experimentalReady="+settings.experimentalReady()+" unmet="+settings.unmet()
@@ -92,7 +92,7 @@ final class RootFix3Evaluator {
     }
     void begin(long now,List<CollisionFrame.Snapshot> pre) {
         if(mode()==RootFix3Mode.LEGACY)return;
-        if(now!=tick){tick=now;pairProbes=cellReads=details=restSamples=restCells=discoveryPairs=discoveryCells=0;independentBudget.begin(now);continuity.prune(now);history.prune(now);regionWork.begin(now);}
+        if(now!=tick){tick=now;pairProbes=cellReads=details=restSamples=restCells=discoveryPairs=discoveryCells=0;independentBudget.begin(now);continuity.prune(now);history.prune(now);regionWork.begin(now);geometry.begin(now);}
         history.append(pre,now);
         if(diagnostics)try{sampleKinematics(pre);}catch(RuntimeException fault){ledger.count("DIAGNOSTIC_FAULT","KINEMATICS_"+fault.getClass().getSimpleName());}
     }
@@ -103,15 +103,23 @@ final class RootFix3Evaluator {
     }
     record Report(Map<Contact,RootFix3Continuity.Decision> decisions,List<Outcome> outcomes,
                   RootFix3Continuity.Verdict verdict,String reason,int visited,int newCells,
-                  boolean nativeIncomplete,boolean candidate,boolean provisional) {
+                  boolean nativeIncomplete,boolean candidate,boolean provisional,int pendingRecords,Map<Contact,RootFix3Continuity.Key> recordRegions) {
+        Report(Map<Contact,RootFix3Continuity.Decision> decisions,List<Outcome> outcomes,RootFix3Continuity.Verdict verdict,
+               String reason,int visited,int newCells,boolean nativeIncomplete,boolean candidate,boolean provisional,int pendingRecords){
+            this(decisions,outcomes,verdict,reason,visited,newCells,nativeIncomplete,candidate,provisional,pendingRecords,Map.of());
+        }
+        Report(Map<Contact,RootFix3Continuity.Decision> decisions,List<Outcome> outcomes,RootFix3Continuity.Verdict verdict,
+               String reason,int visited,int newCells,boolean nativeIncomplete,boolean candidate,boolean provisional){
+            this(decisions,outcomes,verdict,reason,visited,newCells,nativeIncomplete,candidate,provisional,0);
+        }
         Report(Map<Contact,RootFix3Continuity.Decision> decisions,List<Outcome> outcomes,RootFix3Continuity.Verdict verdict,
                String reason,int visited,int newCells,boolean nativeIncomplete){
             this(decisions,outcomes,verdict,reason,visited,newCells,nativeIncomplete,true,false);
         }
-        Report {decisions=Map.copyOf(decisions);outcomes=List.copyOf(outcomes);}
+        Report {decisions=Map.copyOf(decisions);outcomes=List.copyOf(outcomes);recordRegions=Map.copyOf(recordRegions);}
         boolean approved(){return verdict==RootFix3Continuity.Verdict.APPROVED;}
         /** Only a non-provisional approval of this exact record may ever replace the 1/32 proof. */
-        boolean permits(Contact record){var d=decisions.get(record);return !provisional&&d!=null&&d.approved();}
+        boolean permits(Contact record){var d=decisions.get(record);return !provisional&&pendingRecords==0&&d!=null&&d.approved();}
         String reasonFor(Contact record){var d=decisions.get(record);return d==null?"NOT_EVALUATED:"+reason:d.verdict()+":"+d.reason();}
         static Report uncertain(String reason,RootFix3Continuity.Verdict verdict){
             return new Report(Map.of(),List.of(),verdict,reason,0,0,true);
@@ -213,9 +221,11 @@ final class RootFix3Evaluator {
         var cont=regionWork.open(pair,nativeTick,records,tick);
         regionDuplicatesMerged+=Math.max(0,records.size()-cont.canonical.size());
         var batch=new OwnerResolver.NativeAuditBatch(server,pair.dimension());
-        var decisionsByKey=new HashMap<RootFix3Continuity.Key,RootFix3Continuity.Decision>();
-        for(var r:cont.done.values())if(r.region()!=null&&r.decision()!=null)decisionsByKey.putIfAbsent(r.region(),r.decision());
-        var outcomes=new ArrayList<Outcome>();
+        // A region key is a spatial identity, NOT an equality proof for the temporal samples.
+        // Evaluate distinct record evidence; consolidate only after all available records are read.
+        record EvidenceKey(RootFix3Continuity.Key region,List<RootFix3Continuity.Sample> samples){}
+        var identical=new HashMap<EvidenceKey,Outcome>();
+        for(var o:cont.outcomes.values())identical.putIfAbsent(new EvidenceKey(o.key(),o.samples()),o);
         int probedHere=0;
         for(var record:cont.remaining()){
             if(record.serverTick()!=nativeTick||!pair.dimension().equals(record.dimension())||!SableConsumerTargets.sourceRecordValid(record)){
@@ -231,32 +241,48 @@ final class RootFix3Evaluator {
                 gapDistribution.add(mostRecent.gap(),mostRecent.pointClosing());
                 if(mostRecent.pointClosing()<NativeApproachEvidence.minClosingSpeed())lowClosingDistribution.add(mostRecent.gap(),mostRecent.pointClosing());
             }
-            var decision=decisionsByKey.get(probe.key());
-            if(decision==null){
-                boolean consumedBefore=continuity.consumedBefore(probe.key());
-                decision=continuity.evaluate(probe.key(),probe.samples(),nativeTick,t,true);
-                decisionsByKey.put(probe.key(),decision);
-                var ladder=ladder(probe,nativeTick,t);
-                outcomes.add(new Outcome(probe.key(),decision,lastEpoch(probe.samples()),probe.samples(),ladder));
-                ledger.count("VERDICT",(t.provisional()?"PROVISIONAL|":"")+decision.verdict()+"|"+decision.reason());
-                for(var e:ladder.entrySet())ledger.count("LADDER","separation=1/"+Math.round(1/e.getKey())+"|"+e.getValue());
-                for(var c:decision.candidates())ledger.count("CANDIDATE",c.outcome().name());
-                var state=StabilizerRegionClassifier.classify(decision,consumedBefore,false);
-                regionStates.count(pairClass(pair),state);
-                ledger.count("STABILIZER-REGION",pairClass(pair)+"|"+state);
-                causes.merge(decision.reason(),1L,Long::sum);
+            var evidenceKey=new EvidenceKey(probe.key(),probe.samples());
+            var o=identical.get(evidenceKey);
+            if(o==null){
+                var decision=continuity.evaluate(probe.key(),probe.samples(),nativeTick,t,true);
+                o=new Outcome(probe.key(),decision,lastEpoch(probe.samples()),probe.samples(),ladder(probe,nativeTick,t));
+                identical.put(evidenceKey,o);
             }
-            cont.done.put(record,StabilizerContactBatch.RecordResult.decided(record,probe.key(),decision));
+            cont.outcomes.put(record,o);
+            cont.done.put(record,StabilizerContactBatch.RecordResult.decided(record,probe.key(),o.decision()));
         }
         int pending=cont.remaining().size();
-        var agg=StabilizerContactBatch.aggregate(List.copyOf(cont.done.values()),pending);
-        if(pending>0&&agg.verdict()!=RootFix3Continuity.Verdict.APPROVED){regionWork.park(pair,nativeTick,cont);budgetExhausted++;}
-        var decisions=new LinkedHashMap<Contact,RootFix3Continuity.Decision>();
-        for(var r:cont.done.values())if(r.decision()!=null)decisions.put(r.record(),r.decision());
+        var completed=List.copyOf(cont.done.values());
+        var agg=StabilizerContactBatch.aggregate(completed,pending);
+        if(pending>0){regionWork.park(pair,nativeTick,cont);budgetExhausted++;}
+        var decisions=StabilizerContactBatch.permittedDecisions(completed);
+        var byRegion=new LinkedHashMap<RootFix3Continuity.Key,Outcome>();
+        for(var entry:cont.outcomes.entrySet()){
+            var o=entry.getValue();var d=decisions.get(entry.getKey());
+            if(d==null)continue;
+            var candidate=new Outcome(o.key(),d,o.lastEpoch(),o.samples(),o.ladder());
+            byRegion.merge(o.key(),candidate,(x,y)->{
+                if(x.decision().approved()!=y.decision().approved())return x.decision().approved()?x:y;
+                return y.lastEpoch()>x.lastEpoch()||y.lastEpoch()==x.lastEpoch()&&y.decision().separatedEpoch()>x.decision().separatedEpoch()?y:x;
+            });
+        }
+        var outcomes=new ArrayList<>(byRegion.values());
+        for(var o:outcomes){
+            var decision=o.decision();
+            ledger.count("VERDICT",(t.provisional()?"PROVISIONAL|":"")+decision.verdict()+"|"+decision.reason());
+            for(var e:o.ladder().entrySet())ledger.count("LADDER","separation=1/"+Math.round(1/e.getKey())+"|"+e.getValue());
+            for(var c:decision.candidates())ledger.count("CANDIDATE",c.outcome().name());
+            var state=StabilizerRegionClassifier.classify(decision,continuity.consumedBefore(o.key()),false);
+            regionStates.count(pairClass(pair),state);
+            ledger.count("STABILIZER-REGION",pairClass(pair)+"|"+state);
+            causes.merge(decision.reason(),1L,Long::sum);
+        }
         regionPairsEvaluated++;probes++;
         ledger.count("STABILIZER-AGGREGATE",agg.verdict()+"|regions="+bucket(agg.regions())+"|pending="+(pending>0));
         boolean incomplete=agg.verdict()!=RootFix3Continuity.Verdict.APPROVED&&agg.verdict()!=RootFix3Continuity.Verdict.REJECTED;
-        return new Report(decisions,outcomes,agg.verdict(),agg.reason(),cont.done.size(),batch.cachedCells(),incomplete,true,t.provisional());
+        var recordRegions=new LinkedHashMap<Contact,RootFix3Continuity.Key>();
+        for(var r:completed)if(r.region()!=null)recordRegions.put(r.record(),r.region());
+        return new Report(decisions,outcomes,agg.verdict(),agg.reason(),cont.done.size(),batch.cachedCells(),incomplete||pending>0,true,t.provisional(),pending,recordRegions);
     }
     private static String bucket(int n){return n<=1?"1":n<=4?"2-4":n<=16?"5-16":"GT16";}
     static String pairClass(Pair pair){
@@ -331,9 +357,22 @@ final class RootFix3Evaluator {
     /** Commits ONLY to this evaluator's independent regional ledger.
      * In SHADOW `virtualGrant` is a simulation, not an actual Credit. */
     void finish(Report report,long nativeTick,boolean virtualGrant){
-        if(report==null)return;
+        if(report==null||report.pendingRecords()>0)return;
         for(var outcome:report.outcomes())continuity.observed(outcome.key(),nativeTick,
                 outcome.lastEpoch(),outcome.decision(),virtualGrant&&outcome.decision().approved());
+    }
+    void finishActual(Report report,long nativeTick,boolean granted,List<Contact> admitted){
+        if(report==null||report.pendingRecords()>0)return;
+        var actual=new HashSet<>(admitted);
+        for(var o:report.outcomes()){
+            boolean matching=false;
+            if(granted&&o.decision().approved()&&!report.provisional()){
+                for(var c:actual)if(report.permits(c)&&o.key().equals(report.recordRegions().get(c))){matching=true;break;}
+                if(report.recordRegions().isEmpty()&&report.outcomes().size()==1)
+                    matching=actual.stream().anyMatch(report::permits);
+            }
+            continuity.observed(o.key(),nativeTick,o.lastEpoch(),o.decision(),matching);
+        }
     }
     /** Owner removed or regenerated: its independent ledger can never authorize again. */
     void invalidateOwner(String owner){continuity.invalidateOwner(owner);independentBudget.invalidateOwner(owner);
@@ -350,12 +389,13 @@ final class RootFix3Evaluator {
         compared++;
         double permittedPeak=0;
         for(var e:report.decisions().entrySet())if(e.getValue().approved())permittedPeak=Math.max(permittedPeak,e.getKey().rawImpactScalar());
-        boolean fresh=report.approved()&&(credit==null||credit.candidate(permittedPeak)>=1);
+        boolean fresh=report.pendingRecords()==0&&report.approved()&&(credit==null||credit.candidate(permittedPeak)>=1);
         String base=mode()==RootFix3Mode.SHADOW?"LEGACY":"EXPERIMENTAL";
         String category=base+(actualCredit?"_APPROVED":"_REJECTED")+"/NEW_"+(fresh?"APPROVED":"REJECTED");
         if(report.verdict()==RootFix3Continuity.Verdict.UNCERTAIN)category="NEW_UNCERTAIN|"+base+(actualCredit?"_APPROVED":"_REJECTED");
         if(report.verdict()==RootFix3Continuity.Verdict.BUDGET_EXHAUSTED)category="NEW_BUDGET_EXHAUSTED|"+base+(actualCredit?"_APPROVED":"_REJECTED");
-        if(report.approved()&&!fresh)category=base+(actualCredit?"_APPROVED":"_REJECTED")+"/NEW_APPROVED_BELOW_Q";
+        if(report.pendingRecords()>0)category="NEW_BUDGET_EXHAUSTED|"+base+(actualCredit?"_APPROVED":"_REJECTED");
+        else if(report.approved()&&!fresh)category=base+(actualCredit?"_APPROVED":"_REJECTED")+"/NEW_APPROVED_BELOW_Q";
         ledger.count("COMPARE",(report.provisional()?"PROVISIONAL|":"")+category);
         String virtual="NONE";
         if(fresh&&mode()==RootFix3Mode.SHADOW){virtualCredits++;virtual="V"+virtualCredits;
@@ -558,7 +598,7 @@ final class RootFix3Evaluator {
             " regionLedger="+continuity.summary()+" stabilizer={pairs="+regionPairsEvaluated+",records="+regionRecordsProbed+",continuations="+regionWork.continuationCount()+","+geometry.brief()+","+virtualBudget.summary()+"} gapDistribution={"+gapDistribution.summary()+
             "} lowClosingGapDistribution={"+lowClosingDistribution.summary()+"} reasons="+causes;}
     void clear(){history.clear();continuity.clear();independentBudget.clear();
-        regionWork.clear();regionStates.clear();virtualBudget.clear();velocityEvidence.clear();angularEvidence.clear();
+        regionWork.clear();regionStates.clear();virtualBudget.clear();velocityEvidence.clear();angularEvidence.clear();geometry.clear();
         recordsOverLegacyCap=regionPairsEvaluated=regionRecordsProbed=regionDuplicatesMerged=0;discoveryPairs=discoveryCells=0;gapDistribution.clear();lowClosingDistribution.clear();causes.clear();ledger.clear();detailClock.clear();
         tick=Long.MIN_VALUE;lastSummary=Long.MIN_VALUE;
         probes=unavailable=budgetExhausted=compared=detailsSuppressed=virtualCredits=0;pairProbes=cellReads=details=restSamples=restCells=0;}

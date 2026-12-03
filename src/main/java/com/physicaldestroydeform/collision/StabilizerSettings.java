@@ -19,7 +19,7 @@ import java.util.StringJoiner;
 public record StabilizerSettings(RootFix3Mode mode,boolean regionBatch,boolean satGeometry,
         boolean candidateIntervalNormal,boolean diagonalFaces,boolean stressParcels,
         boolean partialAuthority,boolean legacyCandidateDiscovery) {
-    public static final String REVISION="PDD-0.6.1-stabilizerFix/IDS-1.0.13";
+    public static final String REVISION="PDD-0.6.1-stabilizerFix-solomonSolve/IDS-1.0.14";
     private static volatile StabilizerSettings current=fromSystemProperties();
 
     public static StabilizerSettings fromSystemProperties(){
@@ -53,6 +53,7 @@ public record StabilizerSettings(RootFix3Mode mode,boolean regionBatch,boolean s
     /** True when the stabilizer evaluates at all (SHADOW comparison or EXPERIMENTAL). */
     public boolean evaluates(){return mode!=RootFix3Mode.LEGACY;}
 
+    public boolean solomonAuthority(){return authority()&&regionBatch&&partialAuthority;}
     public boolean regionBatchActive(){return evaluates()&&regionBatch;}
     public boolean satGeometryActive(){return evaluates()&&satGeometry;}
     /** Changes the legacy DCRT normal gate: EXPERIMENTAL only. */
@@ -70,7 +71,7 @@ public record StabilizerSettings(RootFix3Mode mode,boolean regionBatch,boolean s
     public String summary(){
         var j=new StringJoiner(",","{","}");
         j.add("mode="+mode).add("authority="+(authority()?"EXPERIMENTAL_ONLY":"NONE_LEGACY_DAMAGE_PATH"))
-                .add("regionBatch="+regionBatch).add("satGeometry="+satGeometry)
+                .add("solomonAuthority="+solomonAuthority()).add("regionBatch="+regionBatch).add("satGeometry="+satGeometry)
                 .add("candidateIntervalNormal="+candidateIntervalNormal).add("diagonalFaces="+diagonalFaces)
                 .add("stressParcels="+stressParcels).add("partialAuthority="+partialAuthority)
                 .add("legacyCandidateDiscovery="+legacyCandidateDiscovery);

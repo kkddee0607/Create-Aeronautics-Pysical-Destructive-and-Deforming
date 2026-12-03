@@ -663,8 +663,8 @@ public final class RealFixRuntimeBridge {
                     // EXPERIMENTAL: a candidate whose independent proof ran out of budget keeps its ORIGINAL
                     // evidence in the existing bounded pending queue instead of being lost or approved
                     // (its slot is spent, as for any failed precise evaluation).
-                    if(newProofAuthority&&isNewCandidate&&resumed==null
-                            &&newProof.verdict()==RootFix3Continuity.Verdict.BUDGET_EXHAUSTED)deferPair=true;
+                    if(newProofAuthority&&isNewCandidate&&(newProof.pendingRecords()>0
+                            ||newProof.verdict()==RootFix3Continuity.Verdict.BUDGET_EXHAUSTED))deferPair=true;
                 }
                 final RootFix3Evaluator.Report proofForSelection=newProof;
                 if(deferPair){
@@ -907,7 +907,7 @@ public final class RealFixRuntimeBridge {
                     // observations, not an imaginary independent damage simulation.
                     if(rootFix3.mode()!=RootFix3Mode.LEGACY){
                         if(rootFix3.mode()==RootFix3Mode.EXPERIMENTAL)
-                            rootFix3.finish(proofForSelection,evidenceTick,result.credited());
+                            rootFix3.finishActual(proofForSelection,evidenceTick,result.credited(),selection.records());
                         rootFix3.compare(log,pair,evidenceTick,group.forcePeak(),result.episodeGeneration(),
                                 result.credited(),result.reason().name(),proofForSelection,selection.verdictSummary(),credit.settings());
                     }

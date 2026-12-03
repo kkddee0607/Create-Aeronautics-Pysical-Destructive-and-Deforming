@@ -1,16 +1,17 @@
-# PDD 0.6.1-stabilizerFix — Physical Destructive and Deforming
+# PDD 0.6.1-stabilizerFix-solomonSolve — Physical Destructive and Deforming
 
-**현재 테스트 후보: `0.6.1-stabilizerFix` (IDS 1.0.13).** rootFix3-fix3 위에서 충돌 판정 경계를 안정화했습니다. Pair 안 Native record를 Region 단위로 독립 평가하고(16개 상한으로 Pair 전체를 거부하지 않음, 승인 Region은 다른 record의 불확정에 덮이지 않음), SAT 15축 간격 하한, 후보 구간 법선 검증, 대각 지배 면, 1회 발행 F/Q 원장, Stress S2 parcel 재진입을 추가했습니다. **기본 SHADOW에서는 실제 피해가 기존 경로 그대로**이며 새 판정은 `[PDD-STABILIZER-*]` 원장에만 남습니다. 실제 경로 변경은 EXPERIMENTAL에서만 일어납니다. 보정되지 않은 새 수치는 도입하지 않았습니다. [통합설계서 1.0.13](docs/PDD-1.0.13-Integrated-Design-Specification.md) · [변경·검증 보고](docs/verification/PDD-0.6.1-stabilizerFix.md).
-- 제작 환경 `./gradlew test`: 1,102개 통과(기존 1,047 + 신규 55). 인게임 검증은 사용자 대상입니다.
-- 기능별 끄기: `-Dpdd.stabilizer.<regionBatch|satGeometry|candidateIntervalNormal|diagonalFaces|stressParcels|partialAuthority|legacyCandidateDiscovery>=false`.
-- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-stabilizerFix.jar` 단 하나. 기존 설치 JAR 동시 사용 금지. 월드 저장 형식 변경 없음.
-
+**개발 검증 후보: `0.6.1-stabilizerFix-solomonSolve` (IDS 1.0.14 §44).** SHADOW 결과의 검증된 기하 증거를 EXPERIMENTAL의 실제 DCRT 피해 경로에 연결한다. 기존 물리 보정값이 없으면 연속 PRE 수치 판정은 비교 전용이며, 실제 피해는 기존 승인 계약 및 새 SAT 기하 대안으로 처리한다. 신규 물리 수치는 확정하지 않는다.
+- [통합설계서 1.0.14](docs/PDD-1.0.14-Integrated-Design-Specification.md) · [변경·검증 보고](docs/verification/PDD-0.6.1-stabilizerFix-solomonSolve.md)
+- 기존 1,102개 JUnit 유지, 신규 15개 추가(총 1117개). 실제 Gradle/JUnit은 사용자 실행 대상.
+- 실제 시험: `-Dpdd.rootfix3.mode=EXPERIMENTAL -Dpdd.logs=ALL -Dpdd.rog.enabled=true -Dpdd.diagnostics.mode=DEBUG -Dpdd.rootfix3.diagnostics=true -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072 -Dpdd.rootfix3.summaryTicks=200`
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-stabilizerFix-solomonSolve.jar` 단 하나. 백업 월드로 시험. 기존 저장 형식 유지.
+- 기존 SHADOW/LEGACY와 기능별 해제 스위치는 회귀/비교 목적상 유지. 이전 버전은 아래 역사적 기록이다.
 
 **이전 테스트 후보: `0.6.1-rootFix3-fix3`.** fix2 GitHub Actions에서 JUnit 1건이 실패한 원인을 수정했습니다. Native의 실제 접촉 substep이 없을 때 첫 접촉 이후 EFFECT 자세가 물리적으로 도달 불가능한 깊이까지 관통한 경우에도 승인되던 경로를 차단합니다. 충격 전 속도로 첫 접촉을 검증하는 fix2 개선은 유지합니다. [검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix3.md).
 - **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix3.jar` 단 하나. 실제 Gradle/JUnit과 인게임은 사용자 검증 대상입니다.
 
 
-**현재 테스트 후보: `0.6.1-rootFix3-fix2`.** 첨부된 Claude rootFix3-fix 소스를 기준으로 도착 거리 계산과 만료 PRE 정리를 보완한 전체 소스 배포본입니다. 실제 Gradle/JUnit 및 인게임 검증은 미실행입니다. [변경·검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix2.md).
+**이전 테스트 후보: `0.6.1-rootFix3-fix2`.** 첨부된 Claude rootFix3-fix 소스를 기준으로 도착 거리 계산과 만료 PRE 정리를 보완한 전체 소스 배포본입니다. 실제 Gradle/JUnit 및 인게임 검증은 미실행입니다. [변경·검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix2.md).
 - 첫 접촉 직후 감속된 속도를 도착 거리 예측에 섞지 않으며, 이후 solver/EFFECT 상태를 새 충돌의 접근 거리로 중복 사용하지 않습니다.
 - runtime stamp가 불명확한 PRE도 확인된 서버 틱 기준으로 보존 기한이 지나면 정리합니다.
 - **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix2.jar` 단 하나. 기존 설치 JAR 동시 사용 금지.
@@ -34,7 +35,7 @@ Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10
 
 [통합설계서 1.0.12](docs/PDD-1.0.12-Integrated-Design-Specification.md) · [rootFix-rogFix 진단 보고](docs/verification/PDD-0.6.1-rootFix3.md) · [rootFix2 검증 보고](docs/verification/PDD-0.6.1-rootFix2.md).
 
-**현재 개발 후보: 0.6.1-rootFix3 — 기본 SHADOW(실제 승인은 기존 알고리즘), EXPERIMENTAL은 검증 조건 충족 시에만 선택 가능한 연속 PRE 증명 경로. 실제 빌드/JUnit/인게임 검증은 별도.** [추가 로그와 읽는 법](docs/verification/PDD-0.6.1-rootFix3.md).
+**이전 개발 후보: 0.6.1-rootFix3 — 기본 SHADOW(실제 승인은 기존 알고리즘), EXPERIMENTAL은 검증 조건 충족 시에만 선택 가능한 연속 PRE 증명 경로. 실제 빌드/JUnit/인게임 검증은 별도.** [추가 로그와 읽는 법](docs/verification/PDD-0.6.1-rootFix3.md).
 - 판정·피해·저장은 rootFix2와 동일하다. 의심 거부 규약마다 이유와 측정값을 남기고, 규약별 세부 이유 횟수를 `[PDD-ROG-REJECT]` 원장으로 요약 주기와 종료 시점에 출력한다.
 - 대상: 접근 속도 0.15(성분·회전 포함 접점 속도 진단), PRE 간격 1/32(minA·maxB·gap), 법선 검증(실제 실패 이유·회전 각도), DCRT 지역 판정, Credit 상태 머신 분기, `OBSERVATION_UNKNOWN` 진입 원인(포화 차원 미관측 Pair의 ARMED 취소 포함), 지역 gap 예산 소진에 따른 분리 기록·ARMED 유실, Native 포화 poll 구성.
 - 권장 JVM 인수: `-Dpdd.logs=native,contact,force,damage,commit,perf -Dpdd.diagnostics.mode=DEBUG -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072 -Dpdd.rog.seedLimit=128 -Dpdd.verf.sampleTicks=100`

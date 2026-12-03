@@ -41,6 +41,12 @@ public record ImpactAuthority(boolean impactVerified,boolean budgetVerified,bool
     }
     /** The direction is the ONLY missing proof: legacy refused the whole impact here. */
     public boolean directionOnlyMissing(){return base()&&!directionVerified;}
+    /** An admitted immutable share is not a new budget. Caller has checked owner and live target. */
+    public static ImpactAuthority sealedShare(ContactCreditLedger.Grant grant,ContactCreditLedger.Share share,boolean targetVerified,boolean directionVerified){
+        if(grant==null||share==null)return NONE;
+        boolean allocated=grant.credited()&&grant.ownerFor(share.target())!=null&&Double.isFinite(share.q())&&share.q()>=0;
+        return new ImpactAuthority(grant.credited(),allocated,targetVerified,directionVerified,false,false);
+    }
     public ImpactAuthority withDirection(boolean verified){return new ImpactAuthority(impactVerified,budgetVerified,targetVerified,verified,transferVerified,mutationVerified);}
     public ImpactAuthority withTransfer(boolean verified){return new ImpactAuthority(impactVerified,budgetVerified,targetVerified,directionVerified,verified,mutationVerified);}
     public ImpactAuthority withMutation(boolean verified){return new ImpactAuthority(impactVerified,budgetVerified,targetVerified,directionVerified,transferVerified,verified);}

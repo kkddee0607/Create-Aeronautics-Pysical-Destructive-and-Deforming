@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-stabilizerFix'
+version = '0.6.1-stabilizerFix-solomonSolve'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -72,7 +72,7 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-stabilizerFix'
+            'PDD-Revision': '0.6.1-stabilizerFix-solomonSolve'
         ])
     }
 }
@@ -94,7 +94,7 @@ jar {
              'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
              'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest',
              'collision.StabilizerContactBatchTest', 'collision.ContactGeometryProofTest', 'collision.ImpactAuthorityLedgerTest', 'collision.StabilizerMotionTest',
-             'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'stress.StabilizerStressParcelTest', 'diagnostics.StabilizerLogStartupTest'].each {
+             'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'stress.StabilizerStressParcelTest', 'diagnostics.StabilizerLogStartupTest', 'collision.SolomonSolveTest'].each {
                 includeTestsMatching "com.physicaldestroydeform.${it}"
             }
         }
@@ -183,3 +183,11 @@ tasks.register('stabilizerFixCheck') {
     dependsOn tasks.named('rootFix3FixCheck')
 }
 tasks.named('check') { dependsOn tasks.named('stabilizerFixCheck') }
+
+// SolomonSolve: preserve prior compatibility and callback contracts.
+tasks.register('solomonSolveCheck') {
+    group = 'verification'
+    description = 'SolomonSolve full, focused diagnostics ON/OFF and static contracts'
+    dependsOn tasks.named('stabilizerFixCheck')
+}
+tasks.named('check') { dependsOn tasks.named('solomonSolveCheck') }

@@ -56,8 +56,9 @@ final class StabilizerContactBatch {
         var unique=new LinkedHashMap<List<Object>,Contact>();
         for(var c:records){
             if(c==null)continue;
-            var key=List.<Object>of(c.idA(),c.idB(),c.serverTick(),String.valueOf(c.dimension()),
-                    c.ax(),c.ay(),c.az(),c.bx(),c.by(),c.bz(),c.contactAX(),c.contactAY(),c.contactAZ(),c.contactBX(),c.contactBY(),c.contactBZ());
+            var key=java.util.Arrays.<Object>asList(c.idA(),c.idB(),c.serverTick(),c.dimension(),
+                    c.ax(),c.ay(),c.az(),c.bx(),c.by(),c.bz(),c.contactAX(),c.contactAY(),c.contactAZ(),c.contactBX(),c.contactBY(),c.contactBZ(),
+                    c.frameA(),c.frameB(),c.capSaturated(),c.runtimeStamp(),c.pollId());
             unique.merge(key,c,(a,b)->b.rawImpactScalar()>a.rawImpactScalar()?b:a);
         }
         return List.copyOf(unique.values());
@@ -68,7 +69,12 @@ final class StabilizerContactBatch {
             .thenComparingInt(Contact::idA).thenComparingInt(Contact::idB)
             .thenComparingDouble(Contact::contactAX).thenComparingDouble(Contact::contactAY).thenComparingDouble(Contact::contactAZ)
             .thenComparingDouble(Contact::contactBX).thenComparingDouble(Contact::contactBY).thenComparingDouble(Contact::contactBZ)
-            .thenComparingDouble(Contact::ax).thenComparingDouble(Contact::ay).thenComparingDouble(Contact::az);
+            .thenComparingDouble(Contact::ax).thenComparingDouble(Contact::ay).thenComparingDouble(Contact::az)
+            .thenComparingDouble(Contact::bx).thenComparingDouble(Contact::by).thenComparingDouble(Contact::bz)
+            .thenComparingLong(Contact::serverTick).thenComparing(c->String.valueOf(c.dimension()))
+            .thenComparingLong(Contact::pollId).thenComparingLong(Contact::captureServerTick)
+            .thenComparing(c->String.valueOf(c.frameA())).thenComparing(c->String.valueOf(c.frameB()))
+            .thenComparing(Contact::capSaturated);
     static List<Contact> canonical(List<Contact> records){
         var out=new ArrayList<>(deduplicateRecords(records));out.sort(CANONICAL);return List.copyOf(out);
     }
@@ -97,10 +103,26 @@ final class StabilizerContactBatch {
         RootFix3Continuity.Verdict verdict;String reason;
         if(approved>0){verdict=RootFix3Continuity.Verdict.APPROVED;reason="NEW_APPROVED";}
         else if(pending>0){verdict=RootFix3Continuity.Verdict.BUDGET_EXHAUSTED;reason="STABILIZER_REGION_WORK_PENDING";}
-        else if(uncertain>0){verdict=RootFix3Continuity.Verdict.UNCERTAIN;reason=firstUncertain;}
+        else if(uncertain>0){verdict=RootFix3Continuity.Verdict.UNCERTAIN;reason=firstUncertain==null?"CONFLICTING_REGION_EVIDENCE":firstUncertain;}
         else if(rejected>0){verdict=RootFix3Continuity.Verdict.REJECTED;reason=firstRejected;}
         else {verdict=RootFix3Continuity.Verdict.UNCERTAIN;reason="NO_NATIVE_RECORD";}
         return new Aggregate(verdict,reason,evaluated,pending,approved,rejected,uncertain,regions.size());
+    }
+    static Map<RootFix3Continuity.Key,RootFix3Continuity.Verdict> regionVerdicts(List<RecordResult> results){
+        var out=new LinkedHashMap<RootFix3Continuity.Key,RootFix3Continuity.Verdict>();
+        for(var r:results)if(r.region()!=null)out.merge(r.region(),r.verdict(),StabilizerContactBatch::stronger);
+        return out;
+    }
+    /** Apply the same regional conflict resolution to the permits, not merely the Pair summary. */
+    static Map<Contact,RootFix3Continuity.Decision> permittedDecisions(List<RecordResult> results){
+        var groups=regionVerdicts(results);var out=new LinkedHashMap<Contact,RootFix3Continuity.Decision>();
+        for(var r:results)if(r.decision()!=null){
+            var d=r.decision();
+            if(groups.get(r.region())!=RootFix3Continuity.Verdict.APPROVED&&d.approved())
+                d=RootFix3Continuity.Decision.status(RootFix3Continuity.Verdict.UNCERTAIN,RootFix3Continuity.Reason.CONTACT_TIME_AMBIGUOUS,List.of());
+            out.put(r.record(),d);
+        }
+        return out;
     }
     /** Within ONE region, contradicting record evidence withholds the region. */
     private static RootFix3Continuity.Verdict stronger(RootFix3Continuity.Verdict a,RootFix3Continuity.Verdict b){
@@ -115,6 +137,8 @@ final class StabilizerContactBatch {
     record ContinuationKey(GameImpactCredit.Pair pair,long nativeTick) {}
     static final class Continuation {
         final long created;final List<Contact> canonical;final Map<Contact,RecordResult> done=new LinkedHashMap<>();
+        final Map<Contact,RootFix3Evaluator.Outcome> outcomes=new LinkedHashMap<>();
+        long revision=RootFix3ShapeRevision.current();
         Continuation(long created,List<Contact> canonical){this.created=created;this.canonical=canonical;}
         List<Contact> remaining(){var out=new ArrayList<Contact>();for(var c:canonical)if(!done.containsKey(c))out.add(c);return out;}
     }
@@ -133,7 +157,18 @@ final class StabilizerContactBatch {
         var key=new ContinuationKey(pair,nativeTick);
         var canonical=canonical(records);
         var old=continuations.remove(key);
-        if(old!=null&&old.canonical.equals(canonical)){count("CONTINUATION_RESUMED");return old;}
+        if(old!=null&&old.canonical.equals(canonical)){
+            if(old.revision!=RootFix3ShapeRevision.current())for(var c:new ArrayList<>(old.done.keySet())){
+                boolean changed=false;
+                for(boolean a:new boolean[]{true,false}){
+                    var point=SableConsumerTargets.candidate(c,a);
+                    if(point==null){changed=true;break;}
+                    for(var pos:SableConsumerTargets.cells(point))if(RootFix3ShapeRevision.changedSince(pair.dimension(),pos.getX(),pos.getY(),pos.getZ(),old.revision)){changed=true;break;}
+                }
+                if(changed){old.done.remove(c);old.outcomes.remove(c);count("CONTINUATION_SHAPE_REAUDIT");}
+            }
+            old.revision=RootFix3ShapeRevision.current();count("CONTINUATION_RESUMED");return old;
+        }
         return new Continuation(now,canonical);
     }
     /** Keeps an unfinished evaluation; bounded (oldest dropped). */

@@ -205,7 +205,7 @@ class RootFix3FixScenarioTest {
     }
     // 27. EXPERIMENTAL without every calibration value and attestation: explicit UNKNOWN, no permit.
     @Test void experimentalWithoutVerificationIsSafe(){
-        var e=new RootFix3Evaluator(settings(RootFix3Mode.EXPERIMENTAL),false);
+        var e=new RootFix3Evaluator(settings(RootFix3Mode.EXPERIMENTAL),false,StabilizerSettings.disabled(RootFix3Mode.EXPERIMENTAL));
         assertNull(e.thresholds());
         var r=e.evaluate(null,PW,List.of(record(1)),1,true,false,true,true);
         assertEquals("CALIBRATION_MISSING",r.reason());assertFalse(r.approved());

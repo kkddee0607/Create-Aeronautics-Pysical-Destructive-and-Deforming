@@ -83,8 +83,10 @@ public final class StabilizerMotion {
             long w=fits.getOrDefault(KinematicCheck.AngularFit.WORLD,0L),b=fits.getOrDefault(KinematicCheck.AngularFit.BODY,0L);
             long n=w+b;
             if(n<MIN_DISCRIMINATING)return Verdict.INSUFFICIENT_SAMPLES;
-            if(w>=REQUIRED_SHARE*n)return Verdict.WORLD;
-            if(b>=REQUIRED_SHARE*n)return Verdict.BODY;
+            long both=fits.getOrDefault(KinematicCheck.AngularFit.BOTH,0L),neither=fits.getOrDefault(KinematicCheck.AngularFit.NEITHER,0L);
+            long valid=n+both+neither;
+            if(w>=REQUIRED_SHARE*n&&w+both>=REQUIRED_SHARE*valid)return Verdict.WORLD;
+            if(b>=REQUIRED_SHARE*n&&b+both>=REQUIRED_SHARE*valid)return Verdict.BODY;
             return Verdict.AMBIGUOUS;
         }
         public Map<KinematicCheck.AngularFit,Long> counts(){return Map.copyOf(fits);}
@@ -106,6 +108,7 @@ public final class StabilizerMotion {
         var a=preInput.pose();var b=preStep.pose();
         boolean same=a.position().minus(b.position()).squareLength()<=1e-18
                 &&a.rotationPoint().minus(b.rotationPoint()).squareLength()<=1e-18
+                &&a.scale().minus(b.scale()).squareLength()<=1e-18
                 &&Math.abs(a.qx()-b.qx())<=1e-12&&Math.abs(a.qy()-b.qy())<=1e-12&&Math.abs(a.qz()-b.qz())<=1e-12&&Math.abs(a.qw()-b.qw())<=1e-12;
         double l=Math.sqrt(preStep.linearRaw().minus(preInput.linearRaw()).squareLength());
         double w=Math.sqrt(preStep.angularRaw().minus(preInput.angularRaw()).squareLength());

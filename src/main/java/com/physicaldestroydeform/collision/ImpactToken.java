@@ -18,9 +18,16 @@ public record ImpactToken(GameImpactCredit.Pair pair,String region,long episode,
     }
     /** Owner change after issue: the old evidence must never be reused. */
     public boolean ownersMatch(GameImpactCredit.Pair current){
-        return current!=null&&pair.a().stableKey().equals(current.a().stableKey())&&pair.b().stableKey().equals(current.b().stableKey())
+        return current!=null&&pair.runId().equals(current.runId())&&pair.dimension().equals(current.dimension())&&pair.a().stableKey().equals(current.a().stableKey())&&pair.b().stableKey().equals(current.b().stableKey())
                 &&ownerGenerationA==current.a().generation()&&ownerGenerationB==current.b().generation();
     }
     public String id(){return pair.a().stableKey()+"|"+pair.b().stableKey()+"|"+Integer.toHexString(region.hashCode())+"|e"+episode+"|t"+nativeTick+"|s"+subIndex;}
-    @Override public int compareTo(ImpactToken o){return id().compareTo(o.id());}
+    @Override public int compareTo(ImpactToken o){
+        int c=pair.runId().compareTo(o.pair.runId());if(c!=0)return c;
+        c=pair.dimension().compareTo(o.pair.dimension());if(c!=0)return c;
+        c=pair.a().compareTo(o.pair.a());if(c!=0)return c;c=pair.b().compareTo(o.pair.b());if(c!=0)return c;
+        c=region.compareTo(o.region);if(c!=0)return c;c=Long.compare(episode,o.episode);if(c!=0)return c;
+        c=Long.compare(nativeTick,o.nativeTick);if(c!=0)return c;c=Integer.compare(subIndex,o.subIndex);if(c!=0)return c;
+        c=Long.compare(ownerGenerationA,o.ownerGenerationA);return c!=0?c:Long.compare(ownerGenerationB,o.ownerGenerationB);
+    }
 }

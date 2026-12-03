@@ -91,10 +91,15 @@ final class DcrtContactBatch {
         for(var part:parts){
             var result=part.prepared.expand();
             results.add(result);directions.mergeFrom(part.directions);
+            boolean directionVerified=part.candidate.normal.owners().size()==2;
+            if(!directionVerified)for(var r:result.regions()){
+                if(r.a()!=null)directions.denyMixedSeed(r.a());
+                if(r.b()!=null)directions.denyMixedSeed(r.b());
+            }
             for(var r:result.regions()){
-                if(r.a()!=null){var n=part.candidate.normal.forOwner(pair.a().stableKey());mergeDirection(orientations,r.a(),n);
+                if(r.a()!=null){var n=directionVerified?part.candidate.normal.forOwner(pair.a().stableKey()):new ForcePropagation.Orientation(null,"DCRT_CONFLICT");mergeDirection(orientations,r.a(),n);
                     contacts.computeIfAbsent(new ContactCreditLedger.SeedContact(r.a(),r.b()==null?r.opposingCandidates():List.of(r.b())),k->new LinkedHashSet<>()).add(n);}
-                if(r.b()!=null){var n=part.candidate.normal.forOwner(pair.b().stableKey());mergeDirection(orientations,r.b(),n);
+                if(r.b()!=null){var n=directionVerified?part.candidate.normal.forOwner(pair.b().stableKey()):new ForcePropagation.Orientation(null,"DCRT_CONFLICT");mergeDirection(orientations,r.b(),n);
                     contacts.computeIfAbsent(new ContactCreditLedger.SeedContact(r.b(),r.a()==null?r.opposingCandidates():List.of(r.a())),k->new LinkedHashSet<>()).add(n);}
             }
         }
@@ -449,15 +454,19 @@ final class DcrtContactBatch {
                 if(RogTrace.evidenceSlot(Stage.R05,"DCRT_COVERAGE_CANDIDATES"))RogTrace.detail(Stage.R05,"DCRT_COVERAGE_CANDIDATES","observed={} authorization={} coverageCandidates={} geometryOnly={} regions={} policy=AUTH_PEAK_ONLY_LEGACY_PATCH_PROOF",auditRecords.size(),eligible.size(),coverage.size(),Math.max(0,coverage.size()-eligible.size()),tracks.size());
                 var audited=selected.direct;
                 if(!audited.verified())audited=selected.exact();
-                if(audited.verified()&&normal.owners().size()==2){
+                boolean directionVerified=normal.owners().size()==2;
+                boolean independentEvidence=eligible.stream().allMatch(c->proofs.get(NormalKey.of(c))!=null&&proofs.get(NormalKey.of(c)).owners().size()==2);
+                var authority=new ImpactAuthority(independentEvidence,eligible.stream().anyMatch(c->settings.candidate(c.rawImpactScalar())>=1),audited.verified(),directionVerified,false,false);
+                boolean directOnly=StabilizerSettings.current().solomonAuthority()&&authority.allows(ImpactAuthority.Feature.DIRECT_DAMAGE)&&!directionVerified;
+                if(audited.verified()&&(directionVerified||directOnly)){
                     for(var track:tracks){
                         var region=routes.stream().filter(r->r.track==track).findFirst().orElseThrow();
                         var own=region.records.stream().filter(eligible::contains).toList();
                         // A multi-track union cannot become another track's local clearance footprint.
-                        track.footprint=tracks.size()==1?footprint(pair,own,normal,selected.direct):null;
+                        track.footprint=tracks.size()==1&&directionVerified?footprint(pair,own,normal,selected.direct):null;
                     }
-                    accepted.add(new Part(new Candidate(List.copyOf(tracks),List.copyOf(eligible),normal,NativeApproachEvidence.earliestClosing(pair,pre,normal,tick)),td,selected,audited));admitted.addAll(eligible);
-                    verdict.accept("ACCEPTED");
+                    accepted.add(new Part(new Candidate(List.copyOf(tracks),List.copyOf(eligible),normal,directionVerified?NativeApproachEvidence.earliestClosing(pair,pre,normal,tick):Double.NaN),td,selected,audited));admitted.addAll(eligible);
+                    verdict.accept(directOnly?"SOLOMON_DIRECT_ONLY":"ACCEPTED");
                 }else verdict.accept(!audited.verified()?"ACCEPT_TARGET_AUDIT_UNVERIFIED_"+selected.direct.status():"ACCEPT_UNION_NORMAL_UNVERIFIED_"+normal.reason());
             }
         }
@@ -710,6 +719,18 @@ final class DcrtContactBatch {
             for(var w:b)maxB=Math.max(maxB,projection(w.boxes,w.pos,pb,inward,false));
             if(!Double.isFinite(minA)||!Double.isFinite(maxB))return new GapDetail(GapStatus.INVALID_POSE,"PROJECTION_NONFINITE",minA,maxB,a.size(),b.size());
             boolean positive=positiveCandidateGap(minA,maxB);
+            if(!positive&&StabilizerSettings.current().solomonAuthority()&&StabilizerSettings.current().satGeometryActive()
+                    &&record.runtimeStamp().sameCapture(first.runtimeStamp())&&shapeUnchanged(pair.dimension(),a,b,first.shapeRevision())
+                    &&candidateSectionsUnchanged(record,first.shapeRevision())){
+                var aa=orientedBoxes(a,pa);var bb=orientedBoxes(b,pb);
+                if(aa!=null&&bb!=null){
+                    var sat=ContactGeometryProof.testSeparatingAxes(aa,bb);
+                    if(positiveSatGap(sat)){
+                        if(RogTrace.evidenceSlot(Stage.R05,"SOLOMON_SAT_GAP"))RogTrace.detail(Stage.R05,"SOLOMON_SAT_GAP","pair={} projection={} separationLowerBound={} threshold={} authority=GEOMETRIC_SEPARATION_ONLY",pair,minA-maxB,sat.bound(),RealFixBoundsEvidence.APPROACH_DELTA);
+                        return new GapDetail(GapStatus.PROVED,"SAT_SEPARATION_1_32",minA,maxB,a.size(),b.size());
+                    }
+                }
+            }
             return new GapDetail(positive?GapStatus.PROVED:GapStatus.NO_POSITIVE_GAP,
                     positive?"POSITIVE_GAP":minA-maxB<0?"OVERLAP_AT_PRE":"WITHIN_1_32_AT_PRE",minA,maxB,a.size(),b.size());
         }catch(RuntimeException invalid){return GapDetail.of(GapStatus.INVALID_POSE,"EXCEPTION_"+invalid.getClass().getSimpleName());}
@@ -723,9 +744,23 @@ final class DcrtContactBatch {
     }
     /** stabilizerFix (IDS 1.0.13 §43.6) geometry counters. {@code null} = legacy projection only. */
     static final class GeometryStats {
-        long projected,satTests,satRaised,satSeparatedOnly,satUnknown,satNoAxis;
+        long projected,satTests,satRaised,satSeparatedOnly,satUnknown,satNoAxis,satCacheHits;
+        private record SatKey(List<Witness> a,List<Witness> b,Pose pa,Pose pb){}
+        private final Map<SatKey,ContactGeometryProof.Result> cache=new LinkedHashMap<>();
+        private long tick=Long.MIN_VALUE;
+        void begin(long now){if(tick!=now){cache.clear();tick=now;}}
+        void clear(){cache.clear();tick=Long.MIN_VALUE;projected=satTests=satRaised=satSeparatedOnly=satUnknown=satNoAxis=satCacheHits=0;}
+        ContactGeometryProof.Result sat(List<Witness> a,List<Witness> b,Pose pa,Pose pb){
+            var key=new SatKey(List.copyOf(a),List.copyOf(b),pa,pb);
+            var prior=cache.get(key);if(prior!=null){satCacheHits++;return prior;}
+            var aa=orientedBoxes(a,pa);var bb=orientedBoxes(b,pb);
+            if(aa==null||bb==null)return null;
+            var result=ContactGeometryProof.testSeparatingAxes(aa,bb);satTests++;
+            if(cache.size()<128)cache.put(key,result);
+            return result;
+        }
         String brief(){return "projected="+projected+" satTests="+satTests+" satRaisedGap="+satRaised+" satOnlySeparation="+satSeparatedOnly
-                +" satNoSeparatingAxis="+satNoAxis+" satUnknown="+satUnknown;}
+                +" satNoSeparatingAxis="+satNoAxis+" satUnknown="+satUnknown+" satCacheHits="+satCacheHits;}
     }
     /** SAT refinement band: above it every threshold already sees separation (the legacy 0.25
      * re-arm distance). A work bound only; SAT can only RAISE a sound lower bound. */
@@ -736,9 +771,8 @@ final class DcrtContactBatch {
         if(stats==null)return projected;
         stats.projected++;
         if(!Double.isFinite(projected)||projected>=SAT_REFINE_BELOW)return projected;
-        var boxesA=orientedBoxes(a,pa);var boxesB=orientedBoxes(b,pb);
-        if(boxesA==null||boxesB==null){stats.satUnknown++;return projected;}
-        var sat=ContactGeometryProof.testSeparatingAxes(boxesA,boxesB);stats.satTests++;
+        var sat=stats.sat(a,b,pa,pb);
+        if(sat==null){stats.satUnknown++;return projected;}
         switch(sat.status()){
             case UNKNOWN -> stats.satUnknown++;
             case NO_SEPARATING_AXIS -> stats.satNoAxis++;
@@ -791,8 +825,10 @@ final class DcrtContactBatch {
                 // only an unusable instant of the record's own tick invalidates the probe.
                 String problem=null;
                 if(!clock.valid() || !snap.containerAvailable() ||snap.shapeRevision()<0)problem="PRE_CLOCK_OR_SHAPE_UNKNOWN";
-                else if(record.runtimeStamp().known()&&snap.runtimeStamp().known()
-                        &&record.runtimeStamp().serverIdentity()!=snap.runtimeStamp().serverIdentity())problem="SERVER_ID_CHANGED";
+                else if(record.runtimeStamp().known()&&(!snap.runtimeStamp().known()
+                        ||record.runtimeStamp().serverIdentity()!=snap.runtimeStamp().serverIdentity()
+                        ||record.runtimeStamp().levelIdentity()!=snap.runtimeStamp().levelIdentity()
+                        ||current&&!record.runtimeStamp().sameCapture(snap.runtimeStamp())))problem="SERVER_OR_LEVEL_CAPTURE_CHANGED";
                 Pose pa=null,pb=null;CollisionFrame.Body ba=null,bb=null;
                 if(problem==null){
                     pa=BilateralContactSurface.prePose(record,sa==1,snap);
@@ -871,6 +907,16 @@ final class DcrtContactBatch {
         for(var w:a)if(RootFix3ShapeRevision.changedSince(dimension,w.pos.getX(),w.pos.getY(),w.pos.getZ(),revision))return false;
         for(var w:b)if(RootFix3ShapeRevision.changedSince(dimension,w.pos.getX(),w.pos.getY(),w.pos.getZ(),revision))return false;
         return true;
+    }
+    private static boolean candidateSectionsUnchanged(Contact record,long revision){
+        for(boolean side:new boolean[]{true,false}){
+            var point=SableConsumerTargets.candidate(record,side);if(point==null)return false;
+            for(var pos:SableConsumerTargets.cells(point))if(RootFix3ShapeRevision.changedSince(record.dimension(),pos.getX(),pos.getY(),pos.getZ(),revision))return false;
+        }
+        return true;
+    }
+    static boolean positiveSatGap(ContactGeometryProof.Result sat){
+        return sat!=null&&sat.separated()&&Double.isFinite(sat.bound())&&sat.bound()>RealFixBoundsEvidence.APPROACH_DELTA;
     }
     static boolean positiveCandidateGap(double minA,double maxB){
         double gap=minA-maxB;

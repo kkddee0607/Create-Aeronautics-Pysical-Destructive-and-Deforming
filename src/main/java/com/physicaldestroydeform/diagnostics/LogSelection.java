@@ -20,7 +20,12 @@ public final class LogSelection {
         return set;
     }
     private static EnumSet<Channel> configured(){
-        return configured(System.getProperty("pdd.logs"),Boolean::getBoolean);
+        return configured(System.getProperty("pdd.logs"),Boolean::getBoolean,experimentalLogging());
+    }
+    private static boolean experimentalLogging(){return "EXPERIMENTAL".equalsIgnoreCase(System.getProperty("pdd.rootfix3.mode","" ).strip());}
+    static EnumSet<Channel> configured(String raw,java.util.function.Predicate<String> flag,boolean realMode){
+        if(raw==null&&realMode&&!flag.test("pdd.rog.enabled"))return EnumSet.of(Channel.NATIVE,Channel.CONTACT,Channel.FORCE,Channel.DAMAGE,Channel.DEFORM,Channel.STRESS,Channel.COMMIT,Channel.PERF);
+        return configured(raw,flag);
     }
     static EnumSet<Channel> configured(String raw,java.util.function.Predicate<String> flag){
         if(raw!=null)return parse(raw);
@@ -39,7 +44,10 @@ public final class LogSelection {
     /** stabilizerFix (IDS 1.0.13 §43.16): what was actually configured at startup: the raw JVM
      * property, the parsed channels, unknown tokens and which legacy switch decided. */
     public static String startupReport(){
-        return startupReport(System.getProperty("pdd.logs"),Boolean::getBoolean,ACTIVE);
+        String raw=System.getProperty("pdd.logs");
+        String result=startupReport(raw,Boolean::getBoolean,ACTIVE);
+        if(raw==null&&experimentalLogging()&&!Boolean.getBoolean("pdd.rog.enabled"))result=result.replace("source=LEGACY_FLAGS_OR_DEFAULT_OFF","source=SOLOMON_EXPERIMENTAL_FALLBACK");
+        return result;
     }
     static String startupReport(String raw,java.util.function.Predicate<String> flag,java.util.Set<Channel> active){
         var unknown=new java.util.ArrayList<String>();

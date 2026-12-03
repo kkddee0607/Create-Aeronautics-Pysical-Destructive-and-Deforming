@@ -27,6 +27,7 @@ public final class ForcePropagation {
     public static final double MIN_REMAINING_F = 1.0 / 256.0;
     public static final double MIN_PROPAGATED_F = 1.0;
     public static final double MIN_ISSUED_Q = 1.0;
+    static double minimumIssuedQ(){return StabilizerSettings.current().solomonAuthority()?0:MIN_ISSUED_Q;}
     private static final int[][] DIRECTIONS = {{-1,0,0},{0,-1,0},{0,0,-1},{0,0,1},{0,1,0},{1,0,0}};
     private static final Comparator<GameImpactCredit.Target> TARGET_ORDER =
             Comparator.comparing(GameImpactCredit.Target::localBlock)
@@ -430,7 +431,15 @@ public final class ForcePropagation {
                 var routes=node.routes();routesByNode.put(node,routes);
                 if(node.incoming<MIN_PROPAGATED_F)continue;
                 // Veto optional deformation before any outgoing trace, not after the graph.
-                if(regional&&routes.size()>1&&trace!=null)trace.accept(new MixedDirections(node.target));
+                if(regional&&routes.size()>1&&trace!=null){
+                    boolean mixed=true;
+                    if(StabilizerSettings.current().solomonAuthority()){
+                        var components=routes.stream().filter(r->r.amount()>0).map(r->new ForceComponent(null,node.target,r.direction().inward(),r.amount(),r.crossDepth())).toList();
+                        var resolved=ForceComponent.resolve(components);
+                        mixed=resolved.deformationDirection()==null||components.stream().anyMatch(c->c.direction()==null||c.direction().dot(resolved.deformationDirection())<=1-1e-8);
+                    }
+                    if(mixed)trace.accept(new MixedDirections(node.target));
+                }
                 var cachedProbes=routes.size()>1?new Probe[DIRECTIONS.length]:null;
                 for(var route:routes){
                 var children=new ArrayList<Flow>();
@@ -553,7 +562,10 @@ public final class ForcePropagation {
                         var child=children.get(i);
                         double part=i==children.size()-1?Math.max(0,forward-sent):Math.min(Math.max(0,forward-sent),forward*weights[i]);sent+=part;
                         boolean foreign=!child.target.ownerKey().equals(node.target.ownerKey());
-                        if(foreign){double transmitted=part*DamageModel.contactElasticityTransmissionPercent(node.elasticity,damage);contactDampedF+=part-transmitted;part=transmitted;}
+                        if(foreign){double transmitted=part*DamageModel.contactElasticityTransmissionPercent(node.elasticity,damage);contactDampedF+=part-transmitted;part=transmitted;
+                            if(StabilizerSettings.current().solomonAuthority()&&part>=MIN_PROPAGATED_F&&RogTrace.sample(Stage.R06,"SOLOMON_TRANSFERRED_F"))
+                                RogTrace.detail(Stage.R06,"SOLOMON_TRANSFERRED_F","from={} to={} retainedF={} authority=ORIGINAL_SEALED_F_ONLY newCredit=false",node.target,child.target,part);
+                        }
                         if(part<MIN_PROPAGATED_F){discardF+=part;node.discarded+=part;belowFloor=true;
                             if(trace!=null)trace.accept(new Cutoff(node.target,child.target,depth,part,"EDGE_F_BELOW_ONE"));continue;}
                         if(regional){
@@ -598,7 +610,7 @@ public final class ForcePropagation {
             candidateQ+=n.rawQ;
             double pathDiscount=n.rawQ-n.finalQ;
             dampedQ+=pathDiscount;
-            if(n.finalQ<MIN_ISSUED_Q){discardQ+=n.finalQ;n.finalQ=0;}
+            if(n.finalQ<minimumIssuedQ()){discardQ+=n.finalQ;n.finalQ=0;}
             finalQ+=n.finalQ;
             shares.add(new Share(n.target,n.localF,n.rawQ,n.finalQ,n.depth,n.elasticity));
             if(RogTrace.sample(Stage.R06,"NODE_SETTLED"))RogTrace.detail(Stage.R06,"NODE_SETTLED","target={} layer={} incomingF={} localF={} forwardedF={} dampedF={} discardedF={} rawQ={} finalQ={} elasticity={} decision={}",n.target,n.depth,n.incoming,n.localF,n.forwarded,n.damped,n.discarded,n.rawQ,n.finalQ,n.elasticity,n.decision);

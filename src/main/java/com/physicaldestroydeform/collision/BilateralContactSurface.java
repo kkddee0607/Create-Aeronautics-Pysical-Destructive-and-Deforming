@@ -97,7 +97,19 @@ final class BilateralContactSurface {
     static Frame patchFrame(GameImpactCredit.Pair pair,Contact record,long tick,ShapeReader shapes){
         return frameFromRecord(pair,record,tick,List.of(),true,shapes);
     }
+    static List<Frame> exactFrames(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,ShapeReader shapes){
+        if(!StabilizerSettings.current().solomonAuthority()||!StabilizerSettings.current().diagonalFacesAuthority()){
+            var f=fromRecord(pair,record,tick,pre,shapes);return f==null?List.of():List.of(f);
+        }
+        var candidates=new ArrayList<Frame>();
+        var f=frameFromRecord(pair,record,tick,pre,false,shapes,candidates);
+        if(f!=null)candidates.add(f);
+        return List.copyOf(candidates);
+    }
     private static Frame frameFromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,boolean localPatch,ShapeReader shapes) {
+        return frameFromRecord(pair,record,tick,pre,localPatch,shapes,null);
+    }
+    private static Frame frameFromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,boolean localPatch,ShapeReader shapes,List<Frame> exactCandidates) {
         if(pair==null||record==null){if(RogTrace.sample(Stage.R03,"RECORD_MISSING"))RogTrace.detail(Stage.R03,"RECORD_MISSING","pair={} recordPresent={}",pair,record!=null);return null;}
         if(record.serverTick()!=tick){if(RogTrace.sample(Stage.R03,"RECORD_TICK_MISMATCH"))RogTrace.detail(Stage.R03,"RECORD_TICK_MISMATCH","actual={} expected={}",record.serverTick(),tick);return null;}
         if(record.rawImpactScalar()<=0){if(RogTrace.sample(Stage.R03,"RECORD_NONPOSITIVE"))RogTrace.detail(Stage.R03,"RECORD_NONPOSITIVE","scalar={}",record.rawImpactScalar());return null;}
@@ -134,6 +146,16 @@ final class BilateralContactSurface {
                 // can lie on several exposed faces. A face pair that dominates the native normals by
                 // more than the legacy opposition tolerance is the contact face; an exact tie stays
                 // ambiguous (never an arbitrary choice).
+                if(exactCandidates!=null&&!localPatch&&!shapes.budgetExhausted()&&candidates.size()>1){
+                    // Preserve the previously accepted dominant face as the first candidate.
+                    var preferred=dominantFace(candidates,rawA,rawB);
+                    if(preferred!=null){candidates.remove(preferred);candidates.addFirst(preferred);}
+                    for(var f:candidates){
+                        var sweep=observedSweep(f,record,aSide==1,pre);
+                        exactCandidates.add(new Frame(a,b,f.inwardA(),f.inwardB(),localA,localB,sweep));
+                    }
+                    return null;
+                }
                 if(!shapes.budgetExhausted()&&candidates.size()>1&&StabilizerSettings.current().diagonalFacesAuthority()){
                     var chosen=dominantFace(candidates,rawA,rawB);
                     if(chosen!=null){candidates.clear();candidates.add(chosen);
