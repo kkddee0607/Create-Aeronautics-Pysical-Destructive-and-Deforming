@@ -2815,3 +2815,27 @@ Owner·generation·좌표계 검증, 지속 지지·미끄러짐·압착 Q=0, �
 - 추가 회귀: `RootFix3Fix2RegressionTest` 5개 — 충격 이후 0 속도, EFFECT 도착 중복, 물리적으로 불가능한 도착, UNKNOWN runtime stamp 만료.
 - Gradle/JUnit/Actions/인게임은 이 배포 제작자가 실행하지 않았다. 이전 첨부 rootFix3-fix의 1,038개 통과는 **이전 제작 환경 보고**이며 현재 1,043개의 실제 성공 증거가 아니다.
 - Sable Native poll 상한 100, 법선 시간 정합 11.46° 제한, 회전만의 충격, 각속도 좌표계, 접촉 skin, 실제 속도 단위 및 Shape collider generation은 이 정정 범위에서 해결되지 않았다. EXPERIMENTAL은 사용자가 SHADOW 실측 후 검증하지 않은 한 fail-closed로 유지한다.
+
+
+## 42. 1.0.12 rootFix3-fix3: Native 접촉 substep 불명시 후속 후보 도달 상한 (2026-12-03)
+
+### 42.1 증거와 결함
+
+- 근거: GitHub main `231bf47038a1062012d8f94e4eaea9d104e1480f`에서 PDD Manual Build run `46994102873`의 `:compileJava`, `:compileTestJava`, `:processResources`는 통과했으나 `:test`에서 1,043개 중 1개 실패했다. `RootFix3FixScenarioTest.unknownContactSubstepIsNeverResolvedFavourably`는 `UNCERTAIN/CONTACT_TIME_AMBIGUOUS`를 기대했으나 구현은 `APPROVED`를 반환했다. 이에 따른 `:build`는 실행되지 않았다.
+- rootFix3-fix2 `RootFix3Continuity.span`은 최초로 확정된 기하 접촉 지점 `firstTouch`까지만 닫힌 간격과 도달 가능 거리를 검사한다. Native 레코드에는 실제 접촉 substep이 없어 이후 PRE/EFFECT들도 가능한 접촉 시각이다. 후속 후보의 훨씬 깊은 관통 간격을 무조건 최초 접촉의 도달 증명으로 간주하면 불가능한 후속 후보까지 승인이 확장된다.
+
+### 42.2 정정 규범
+
+- 원래 §41의 **최초 접촉까지 도달 가능성**과 **충격 후 감속 속도를 첫 접촉 도달 거리 적분에 다시 쓰지 않는다**는 규약은 유지한다.
+- Native가 정확한 충돌 substep을 제공하지 않는 동안, 모든 가능한 접촉 시각을 독립 검토한다. `firstTouch` 이후 `c` 후보의 간격이 더 깊어졌다면 `extraClosure = gap(firstTouch)-gap(c)`가 양수인지 확인한다.
+- 이 추가 관통의 관측 가능한 시간은 `firstTouch`부터 `c`까지 PRE/EFFECT 물리 구간의 총합이다. 이 시간에 **분리 시각에서 실제 관측된 충격 전 접근 속도**를 곱한 값(`possibleExtra`)을 후속 관통의 보수적 상한으로 사용한다. 충돌 후 속도가 0이라도 첫 접촉의 도달 증명을 소급 취소하지 않으며, 이 식은 추가 관통을 실제로 승인해야 한다는 추정이 아니라 거짓 승인을 배제하기 위한 넉넉한 상한이다.
+- `extraClosure > possibleExtra + 기존 Thresholds.tolerance(possibleExtra, 구간 수)`인 후보는 `ARRIVAL_UNPROVED` 불확정 처리한다. 임계값 0.15 및 기존 보정 설정·접촉 skin 수치에는 변경이 없다. 숫자를 새로 추정해 승인 문턱을 바꾸지 않는다.
+- 일부 후보 `NEW_IMPACT`, 일부 후보 `ARRIVAL_UNPROVED`이면 전체 결론은 `UNCERTAIN/CONTACT_TIME_AMBIGUOUS`로 봉인한다. 이 불확정 증거는 EXPERIMENTAL 실제 신규 Credit에 사용하지 않는다. SHADOW에서는 기존 승인 경로가 그대로 실제 결과를 결정한다.
+- 새 검사는 단일 `RootFix3Continuity.span` 함수 안에서 작동하고 기존 Native·Region·법선·증거 소비·2프레임 peak·F/Q·Stress·중복 Credit·월드 저장 계약을 변경하지 않는다. 원래 경로가 어차피 불확정인 극단 관통 사례는 새 물리 상한을 만족하더라도 원래 검사를 계속 통과해야 한다.
+
+### 42.3 경계·검증 계약
+
+- 정적 회귀: 기존 1,043개 JUnit을 유지하고 `RootFix3Fix3RegressionTest` 4개를 추가한다. 실패한 원본 테스트를 변경하거나 비활성화하지 않는다.
+- 수치 예: 기존 실패 입력 PRE 간격 0.22→0.12→0.02→0, EFFECT -0.5, pre-impact closing 4, substep Δt 0.025. 최초 확실한 접촉 후 추가 관통 0.5, 도달 상한 0.1, 기존 SHADOW 잠정 허용치 0.115625 ⇒ 0.5 > 0.215625. 따라서 후속 후보 `ARRIVAL_UNPROVED`, 전체 `CONTACT_TIME_AMBIGUOUS`.
+- 정상 경계: PRE 0.11→0.01, closing 4→0, EFFECT -0.01 또는 -0.04는 검증 조건을 충족하면 여전히 첫 충돌 후보이다. 별도 캘리브레이션과 인게임에서의 실제 물리 단위 확인은 필요하다.
+- AI는 정적 검사와 가상 수치 대입만 수행한다. 실제 Gradle·JUnit·Actions·인게임 결과는 사용자 검증으로만 확정하며, Sable Native 실제 충돌 substep 및 허용 skin 미확정 위험은 남는다.

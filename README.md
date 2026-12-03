@@ -1,4 +1,8 @@
-# PDD 0.6.1-rootFix3-fix2 — Physical Destructive and Deforming
+# PDD 0.6.1-rootFix3-fix3 — Physical Destructive and Deforming
+
+**현재 테스트 후보: `0.6.1-rootFix3-fix3`.** fix2 GitHub Actions에서 JUnit 1건이 실패한 원인을 수정했습니다. Native의 실제 접촉 substep이 없을 때 첫 접촉 이후 EFFECT 자세가 물리적으로 도달 불가능한 깊이까지 관통한 경우에도 승인되던 경로를 차단합니다. 충격 전 속도로 첫 접촉을 검증하는 fix2 개선은 유지합니다. [검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix3.md).
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix3.jar` 단 하나. 실제 Gradle/JUnit과 인게임은 사용자 검증 대상입니다.
+
 
 **현재 테스트 후보: `0.6.1-rootFix3-fix2`.** 첨부된 Claude rootFix3-fix 소스를 기준으로 도착 거리 계산과 만료 PRE 정리를 보완한 전체 소스 배포본입니다. 실제 Gradle/JUnit 및 인게임 검증은 미실행입니다. [변경·검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix2.md).
 - 첫 접촉 직후 감속된 속도를 도착 거리 예측에 섞지 않으며, 이후 solver/EFFECT 상태를 새 충돌의 접근 거리로 중복 사용하지 않습니다.

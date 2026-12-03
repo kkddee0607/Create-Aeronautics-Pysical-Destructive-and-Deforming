@@ -73,6 +73,12 @@ cont=(main/'RootFix3Continuity.java').read_text()
 for term in ('CONTACT_BEGAN_PREVIOUS_TICK', 'CONTACT_TIME_AMBIGUOUS', 's.get(i).closing(t.pointClosing())', 'Thresholds provisional('):
     if term not in cont:errors.append(f'missing rootFix3-fix continuity decision: {term}')
 if 'end.pointClosing() : end.linearClosing()' in cont:errors.append('rootFix3-fix: approach must not be measured at the last PRE')
+# rootFix3-fix3: reject impossible extra inward motion after a confirmed
+# first touch when the native substep is unknown; do not erase fast impacts.
+for term in ('double extraClosure=s.get(firstTouch).gap()-s.get(c).gap()',
+             'double possibleExtra=approach*subsequentSeconds',
+             'extraClosure>possibleExtra+t.tolerance(possibleExtra,c-firstTouch)'):
+    if term not in cont:errors.append(f'rootFix3-fix3 missing unknown-substep reach guard: {term}')
 # rootFix3-fix2: post-solver velocity must not be averaged into the first
 # contact arrival, and later EFFECT poses must not extend that travel window.
 for term in ('int arrival=firstTouch;',

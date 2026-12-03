@@ -264,6 +264,26 @@ final class RootFix3Continuity {
         if(!Double.isFinite(closure)||!Double.isFinite(reach))return new Candidate(c,i,Reason.NONFINITE_VALUE,closure,reach);
         if(reach<=0)return new Candidate(c,i,Reason.NOT_CLOSING,closure,reach);
         if(closure>reach+t.tolerance(reach,arrival-i))return new Candidate(c,i,Reason.ARRIVAL_UNPROVED,closure,reach);
+        // A Native record does not identify its contact substep. The first
+        // confirmed touch can be reached, but a later candidate (including the
+        // EFFECT pose) must not silently inherit that proof if its gap plunges
+        // far beyond the available motion. Do NOT average post-impact velocity
+        // into the first-touch arrival: the solver may already have stopped it.
+        // Instead bound subsequent inward motion using the last independently
+        // known pre-impact approach speed. This is deliberately generous: a
+        // grossly inconsistent later candidate is UNCERTAIN, never authority.
+        if(c>firstTouch){
+            double extraClosure=s.get(firstTouch).gap()-s.get(c).gap();
+            if(extraClosure>0){
+                double subsequentSeconds=0;
+                for(int j=firstTouch;j<c;j++)subsequentSeconds+=s.get(j).stepSeconds();
+                double possibleExtra=approach*subsequentSeconds;
+                if(!Double.isFinite(possibleExtra))
+                    return new Candidate(c,i,Reason.NONFINITE_VALUE,extraClosure,possibleExtra);
+                if(extraClosure>possibleExtra+t.tolerance(possibleExtra,c-firstTouch))
+                    return new Candidate(c,i,Reason.ARRIVAL_UNPROVED,extraClosure,possibleExtra);
+            }
+        }
         return new Candidate(c,i,Reason.NEW_IMPACT,closure,reach);
     }
     /** Free-flight motion residuals of the segments ending at samples [from,to]. Provisional: report only. */
