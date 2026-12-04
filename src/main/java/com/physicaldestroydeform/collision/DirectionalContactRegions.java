@@ -23,6 +23,8 @@ final class DirectionalContactRegions {
         long pendingTick=-1;
         long lastSeen=-1,lastGap=-1,lastCredit=-1,ambiguousTick=-1;
         int gaps;
+        /** rootFix-rogFix diagnostics only: consecutive unproved local-gap attempts. */
+        int gapMisses;
         WorldFootprint footprint;
         DcrtSpatialFootprint.Probe probe;
         DcrtSpatialFootprint.Surface surface;
@@ -80,6 +82,16 @@ final class DirectionalContactRegions {
         t.lastSeen=tick;if(fullPairArmed)t.phase=Phase.ARMED;return true;
     }
     boolean directionMatches(Track t,Direction d){return t.anchor.near(d,KEEP);}
+    /** Same owner-local region tolerance as an existing track (40°). Routing only, never authority. */
+    static boolean sameRegionDirection(Direction region,Direction observed){
+        return region!=null&&observed!=null&&region.near(observed,KEEP);
+    }
+    /** Read-only: does any existing region keep this direction? Never creates a track. */
+    boolean knownDirection(Direction d){
+        if(d==null)return false;
+        for(var t:tracks)if(t.anchor.near(d,KEEP))return true;
+        return false;
+    }
     boolean eligible(Track t,boolean independentPreGap,boolean fullPairArmed){
         if(t==null||t.ambiguousTick==t.lastSeen)return false;
         return t.pendingTick<0&&(fullPairArmed||t.phase==Phase.ARMED||
@@ -118,6 +130,17 @@ final class DirectionalContactRegions {
         // It must be revalidated in the current capture for any disjoint proof.
         // Unknown samples cannot fabricate first-observation authorization.
         t.observed=true;
+    }
+    /** pleaseFix (IDS 1.0.16 §46.3): an unroutable record may belong to this region. The region
+     * is withheld for this tick and its consecutive-gap chain is broken (a touch cannot be ruled
+     * out), but its phase/latches are NOT erased: any later grant still needs a fresh geometric
+     * separation proof (PRE gap or GLS) and the existing approach and impact budget. A pending
+     * reservation is never altered. */
+    void isolate(Track t,long tick){
+        if(t==null)return;
+        t.ambiguousTick=tick;
+        if(t.pendingTick>=0)return;
+        t.gaps=0;t.lastGap=-1;t.observed=true;
     }
     void fullSeparation(long tick){for(var t:tracks)separated(t,tick);}
     /** Missing native coverage is not a refutation of a current independent

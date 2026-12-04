@@ -1,10 +1,72 @@
-# PDD 0.6.1-rootFix — Physical Destructive and Deforming
+# PDD 0.6.1-pleaseFix — Physical Destructive and Deforming
+
+**현재 개발 검증 후보: `0.6.1-pleaseFix` (IDS 1.0.16 §46).** 자연스러운 충돌 파괴를 막던 실제 경로의 증명 결함을 보완한다. SHADOW/병렬 평가는 없으며 모든 보완은 기본 EXPERIMENTAL 실제 경로에서만 작동하고, LEGACY는 기존 경로 그대로다.
+- **GLS (Geometric Lookback Separation):** 단일 PRE gap(>1/32)이 실패하면, 동일 목격 블록 쌍을 최근 K=4틱의 실제 PRE pose에서 재측정해 분리 시점과 기하 접근속도(pose 차분, 회전 포함)를 증명한다. 누락 틱=UNKNOWN, 이전 틱 접촉=REJECTED, 마지막 Credit 이전 분리 재사용 금지. 1/32·0.15 문턱은 그대로.
+- **Region 격리:** 경로가 모호한 Native record는 해당 틱의 후보 Region만 보류하고 gap 사슬만 끊는다. 기존처럼 Region 상태를 UNKNOWN으로 지우지 않는다.
+- **Native 포화 ARMED 유지:** poll cap에 걸린 차원에서 poll에 없는 ARMED Pair는 양의 기하 gap(>1/32, World는 clearance 증명)이 있을 때만 ARMED를 유지한다.
+- **부분 면 성분 / 접선 sweep:** 예산·판독 불가로 중단된 양측 면 성분은 이미 검증·인가된 블록 쌍을 채택하고 미탐색 경계 셀마다 미해결 지분을 예약한다(F 재분배 없음). 관측 sweep은 기존대로 법선 방향만 허용한다(면내 미끄럼은 GLS가 증명).
+- 롤백 스위치: `-Dpdd.pleasefix.gls=false`, `.regionIsolation=false`, `.capArmedRetention=false`, `.partialComponents=false`.
+- [통합설계서 1.0.16](docs/PDD-1.0.16-Integrated-Design-Specification.md) · [검증 보고](docs/verification/PDD-0.6.1-pleaseFix.md) · [필수 배포 검증 규약](docs/PDD-RELEASE-VERIFICATION-RULES.md)
+- JUnit 선언 1126개 (1100 + PleaseFixTest 26). Gradle: `./gradlew clean test --no-daemon`, `./gradlew build --no-daemon` (`check` → `pleaseFixCheck` → 기존 전체 게이트 + EXPERIMENTAL 실제 경로 JVM `pleaseFixActualTest`).
+- 인게임 시험 JVM: `scripts/run-pleasefix-test.sh` / `scripts/run-pleasefix-test.bat` 및 `scripts/pleasefix-jvm-args.txt`.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-pleaseFix.jar` 단 하나. 백업 월드 사용. 저장 스키마 유지.
+
+---
+
+## 역사적 배포 기록 (현재 실행 규약 아님)
+
+**이전 테스트 후보: `0.6.1-stabilizerFix-solomonSolve2` (IDS 1.0.15 §45).**
+SHADOW 병렬 평가, 가상 피해 및 R4 미리보기 제거. 기본 EXPERIMENTAL은 실제 피해 경로이며, 보정이 부족한 연속 PRE 증명은 실행하지 않고 검증된 기존 DCRT와 SAT 분리 증명을 사용한다. LEGACY는 실제 구형 피해 처리 호환 모드다. 이전 SHADOW 값은 LEGACY로 해석한다.
+- [통합설계서 1.0.15](docs/PDD-1.0.15-Integrated-Design-Specification.md) · [검증 보고](docs/verification/PDD-0.6.1-stabilizerFix-solomonSolve2.md) · [필수 배포 검증 규약](docs/PDD-RELEASE-VERIFICATION-RULES.md)
+- JUnit 선언 1100개: 기존 1117개 중 폐기 기능 테스트 19개 제거, 신규 2개 추가. 실제 빌드/JUnit은 사용자 검증 대상.
+- 사용자 실행: `./gradlew clean test --no-daemon`, `./gradlew build --no-daemon` (전체·집중 ON/OFF·실제 모드 및 정적 검사).
+- JVM: `-Dpdd.rootfix3.mode=EXPERIMENTAL -Dpdd.logs=ALL -Dpdd.rog.enabled=true -Dpdd.diagnostics.mode=DEBUG -Dpdd.rootfix3.diagnostics=true -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072 -Dpdd.rootfix3.summaryTicks=200`
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-stabilizerFix-solomonSolve2.jar` 단 하나. 백업 월드 사용. 저장 스키마 유지. 과거 README의 모드/명령은 현재 실행 규약이 아니다.
+
+**이전 테스트 후보: `0.6.1-rootFix3-fix3`.** fix2 GitHub Actions에서 JUnit 1건이 실패한 원인을 수정했습니다. Native의 실제 접촉 substep이 없을 때 첫 접촉 이후 EFFECT 자세가 물리적으로 도달 불가능한 깊이까지 관통한 경우에도 승인되던 경로를 차단합니다. 충격 전 속도로 첫 접촉을 검증하는 fix2 개선은 유지합니다. [검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix3.md).
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix3.jar` 단 하나. 실제 Gradle/JUnit과 인게임은 사용자 검증 대상입니다.
+
+
+**이전 테스트 후보: `0.6.1-rootFix3-fix2`.** 첨부된 Claude rootFix3-fix 소스를 기준으로 도착 거리 계산과 만료 PRE 정리를 보완한 전체 소스 배포본입니다. 실제 Gradle/JUnit 및 인게임 검증은 미실행입니다. [변경·검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix2.md).
+- 첫 접촉 직후 감속된 속도를 도착 거리 예측에 섞지 않으며, 이후 solver/EFFECT 상태를 새 충돌의 접근 거리로 중복 사용하지 않습니다.
+- runtime stamp가 불명확한 PRE도 확인된 서버 틱 기준으로 보존 기한이 지나면 정리합니다.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix2.jar` 단 하나. 기존 설치 JAR 동시 사용 금지.
+
 
 Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10 · Aeronautics 1.3.2. 선택 호환: Copycats+ 3.0.11.
 
-[통합설계서 1.0.10](docs/PDD-1.0.10-Integrated-Design-Specification.md) · [originFix-buildFix 검증 보고](docs/verification/PDD-0.6.1-originFix-buildFix.md) · [originFix 구현 이력](docs/verification/PDD-0.6.1-originFix.md).
+[통합설계서 1.0.12 (§R3F 보완 포함)](docs/PDD-1.0.12-Integrated-Design-Specification.md) · [rootFix3-fix 검증 보고](docs/verification/PDD-0.6.1-rootFix3-fix.md) · [rootFix3 인계](docs/verification/PDD-0.6.1-rootFix3.md).
 
-**현재 테스트 후보: 0.6.1-rootFix (부분 구현 / TEST-APPLY).** [변경 사항 및 미검증·미구현 항목](docs/verification/PDD-0.6.1-rootFix.md). 절단 전 Native 관측 및 회전·Lineage 전체 해결은 미완료.
+**이전 테스트 후보: 0.6.1-rootFix3-fix — 최신 main rootFix3 위에 결함 수정·누락 기능을 추가한 TEST-APPLY 후보.** 기본 SHADOW(실제 승인은 기존 알고리즘)이며 신규 연속 PRE 증명은 비교 기록만 남긴다.
+- 고친 결함: 빠른 충돌에서 충격이 이미 해소된 마지막 PRE로 접근 속도를 재서 실제 신규 충격(F≈26,000, closing 20.16, PRE gap −0.077)을 거절하던 문제, 직전 틱에 이미 시작된 접촉(포화로 기록 누락)을 늦게 신규 충격으로 승인할 수 있던 문제, 아무 곳의 블록 변화 하나로 모든 PRE 이력이 무효가 되던 전역 형상 revision, EXPERIMENTAL이 기존 Region 재무장·법선·0.15 게이트를 우회하던 문제, 보정 전 SHADOW가 항상 `NEW_UNCERTAIN`만 내던 문제, 정지 접촉 Pair가 독립 예산을 먼저 써서 실제 충돌을 굶기던 문제.
+- 추가: 비교 원장(`[PDD-ROOTFIX3-LEDGER]`), 보정용 분포(`[PDD-ROOTFIX3-DIST]`), 속도×dt·각속도 좌표계 판별 진단, 정지 접촉 표본, 분리 문턱 사다리, `/pdd mark <이름>` 시험 구간 마커, `NO_SHAPE_AUDIT` 실제 원인·`ROUTE_AMBIGUOUS` 상세·법선 시간 정합 진단.
+- 권장 JVM 인수(1차 SHADOW): `-Dpdd.rootfix3.mode=SHADOW -Dpdd.logs=native,contact,force,damage,commit,perf -Dpdd.diagnostics.mode=DEBUG -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072`
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3-fix.jar` 단 하나. 저장 형식 변경 없음.
+
+
+**이전 후보: 0.6.1-rootFix3** (최신 main `339c268`, 연속 PRE 증명 최초 도입). 아래는 당시 설명이다.
+
+
+Minecraft 1.21.1 · Java 21 · NeoForge 21.1.228 · Sable 2.0.6 · Create 6.0.10 · Aeronautics 1.3.2. 선택 호환: Copycats+ 3.0.11.
+
+[통합설계서 1.0.12](docs/PDD-1.0.12-Integrated-Design-Specification.md) · [rootFix-rogFix 진단 보고](docs/verification/PDD-0.6.1-rootFix3.md) · [rootFix2 검증 보고](docs/verification/PDD-0.6.1-rootFix2.md).
+
+**이전 개발 후보: 0.6.1-rootFix3 — 기본 SHADOW(실제 승인은 기존 알고리즘), EXPERIMENTAL은 검증 조건 충족 시에만 선택 가능한 연속 PRE 증명 경로. 실제 빌드/JUnit/인게임 검증은 별도.** [추가 로그와 읽는 법](docs/verification/PDD-0.6.1-rootFix3.md).
+- 판정·피해·저장은 rootFix2와 동일하다. 의심 거부 규약마다 이유와 측정값을 남기고, 규약별 세부 이유 횟수를 `[PDD-ROG-REJECT]` 원장으로 요약 주기와 종료 시점에 출력한다.
+- 대상: 접근 속도 0.15(성분·회전 포함 접점 속도 진단), PRE 간격 1/32(minA·maxB·gap), 법선 검증(실제 실패 이유·회전 각도), DCRT 지역 판정, Credit 상태 머신 분기, `OBSERVATION_UNKNOWN` 진입 원인(포화 차원 미관측 Pair의 ARMED 취소 포함), 지역 gap 예산 소진에 따른 분리 기록·ARMED 유실, Native 포화 poll 구성.
+- 권장 JVM 인수: `-Dpdd.logs=native,contact,force,damage,commit,perf -Dpdd.diagnostics.mode=DEBUG -Dpdd.rog.maxPerTick=192 -Dpdd.rog.maxCharsPerTick=131072 -Dpdd.rog.seedLimit=128 -Dpdd.verf.sampleTicks=100`
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix3.jar` 단 하나. 저장 형식 변경 없음.
+
+
+**이전 테스트 후보: 0.6.1-rootFix2 (IDS 1.0.11 IPC, TEST-APPLY).** [변경 사항·검증 결과·미구현 항목](docs/verification/PDD-0.6.1-rootFix2.md).
+- Native poll 100 record 포화가 더 이상 모든 Pair의 충돌 승인을 막지 않는다. 각 Pair가 실제로 받은 record를 기존 record별 증거로 독립 평가한다(접지 Plot과 다른 Plot의 충돌, 바닥 접촉 중 벽 충돌).
+- Plot당 서버 틱당 신규 충격 정밀 평가 5 Pair. 초과분은 최초 관측 증거 그대로 최대 3틱 대기 후 평가하거나 만료한다.
+- 승인된 충격은 다음 1 프레임의 같은 지역 F까지 모아 `max(F0,F1)`로 한 번 봉인한다(`-Dpdd.ipc.twoFramePeak=false`로 이전 동작 비교 가능).
+- 미구현: Pair별 Native 독립 관측(Sable Native 확장 필요), 회전 접점 속도 접근 증거, 짧은 substep 재충돌.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-rootFix2.jar` 단 하나. 기존 PDD JAR와 동시 설치 금지. 저장 형식 변경 없음(월드 백업 권장).
+
+
+**이전 테스트 후보: 0.6.1-rootFix (부분 구현 / TEST-APPLY).** [변경 사항 및 미검증·미구현 항목](docs/verification/PDD-0.6.1-rootFix.md). 절단 전 Native 관측 및 회전·Lineage 전체 해결은 미완료.
 
 **이전 GitHub Apply 검증용 테스트 후보: 0.6.1-nativeFix2 (부분 구현 / TEST-APPLY).** 포화 관측의 독립 지역 분리 검사 보존, 양측 지역 재무장 증거 연결, planar/bilateral gap 경로, 중복 Anchor 승인 출처 보존, 기존 F 교차 전달 후보 개선. IDS 1.0.10 유지. 절단 전 Native 채널, 정확한 회전/지역 경계 재설계, Q/Stress 정책 변경은 미완료. 실제 Gradle/JUnit/Actions/인게임 미검증. 설치 대상: `build/libs/physical-destroy-deform-0.6.1-nativeFix2.jar`. [검증 및 제한](docs/verification/PDD-0.6.1-nativeFix2.md).
 

@@ -1,0 +1,327 @@
+package com.physicaldestroydeform.collision;
+
+import com.physicaldestroydeform.DamageModel;
+import com.physicaldestroydeform.MaterialProperties;
+import com.physicaldestroydeform.collision.FrameMath.Pose;
+import com.physicaldestroydeform.collision.FrameMath.Vec;
+import com.physicaldestroydeform.collision.GeometricLookbackSeparation.Instant;
+import com.physicaldestroydeform.collision.GeometricLookbackSeparation.Reason;
+import com.physicaldestroydeform.collision.GeometricLookbackSeparation.Status;
+import com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.AABB;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** IDS 1.0.16 §46 (0.6.1-pleaseFix) actual-path regressions. Synthetic and server-free:
+ * pure gap series, pure geometry, region state and the production ledger. The numbers are
+ * scenario inputs, not calibrated physical constants. */
+final class PleaseFixTest {
+    private static final double SEP=RealFixBoundsEvidence.APPROACH_DELTA;
+    private static final double MIN=NativeApproachEvidence.minClosingSpeed();
+    private StabilizerSettings stabilizer;private PleaseFixSettings pleaseFix;
+    @BeforeEach void actualMode(){
+        stabilizer=StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));
+        pleaseFix=PleaseFixSettings.override(PleaseFixSettings.defaults());
+    }
+    @AfterEach void restore(){StabilizerSettings.override(stabilizer);PleaseFixSettings.override(pleaseFix);}
+
+    /** One PRE instant per tick, uniform approach of {@code speed} reaching {@code end} at the record tick. */
+    private static List<Instant> uniform(long tick,double end,double speed){
+        var out=new ArrayList<Instant>();
+        for(int k=GeometricLookbackSeparation.LOOKBACK_TICKS;k>=0;k--)
+            out.add(new Instant(tick-k,0,0,end+speed*GeometricLookbackSeparation.TICK_SECONDS*k,true));
+        return out;
+    }
+
+    // ---------------- GLS pure rules ----------------
+    @Test void slowApproachBelowSinglePreLimitIsProvedByLookback(){
+        var series=uniform(100,.005,.2);
+        assertTrue(series.getLast().gap()<=SEP,"single-instant PRE test would refuse this record");
+        var proof=GeometricLookbackSeparation.evaluate(series,100,-1,MIN);
+        assertEquals(Status.PROVED,proof.status(),proof.brief());
+        assertEquals(97,proof.separationTick(),"newest instant above 1/32");
+        // Conservative mean closing: best of (g_j - g_current)/(tickEnd - t_j) over separated instants.
+        assertEquals(Math.max((.045-.005)/.25,(.035-.005)/.2),proof.closing(),1e-9);
+    }
+    @Test void theoreticalLookbackSpeedIsQuarterOfSinglePre(){
+        assertEquals(.625,GeometricLookbackSeparation.theoreticalMinimumSpeed(1),1e-12);
+        assertEquals(.15625,GeometricLookbackSeparation.theoreticalMinimumSpeed(GeometricLookbackSeparation.LOOKBACK_TICKS),1e-12);
+    }
+    @Test void contactInAnEarlierTickIsNeverANewImpact(){
+        var series=new ArrayList<>(uniform(100,.005,.2));
+        series.set(3,new Instant(99,0,0,-.001,true)); // hidden (e.g. Native-cap omitted) contact at tick 99
+        var proof=GeometricLookbackSeparation.evaluate(series,100,-1,MIN);
+        assertEquals(Status.REJECTED,proof.status());assertEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,proof.reason());
+    }
+    @Test void approachBandIsNotContact(){
+        var series=uniform(100,.0,.1+.06); // every earlier instant stays in (0, separation] or above
+        var proof=GeometricLookbackSeparation.evaluate(series,100,-1,MIN);
+        assertNotEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,proof.reason(),proof.brief());
+    }
+    @Test void restingContactHasNoSeparationInLookback(){
+        var series=new ArrayList<Instant>();
+        for(long t=96;t<=100;t++)series.add(new Instant(t,0,0,-.002,true));
+        var proof=GeometricLookbackSeparation.evaluate(series,100,-1,MIN);
+        assertEquals(Reason.NO_SEPARATION_IN_LOOKBACK,proof.reason());assertFalse(proof.proved());
+    }
+    @Test void oneSeparationPaysOnlyOnceForARegion(){
+        var proof=GeometricLookbackSeparation.evaluate(uniform(100,.005,.2),100,98,MIN);
+        assertEquals(Reason.SEPARATION_NOT_AFTER_LAST_CREDIT,proof.reason());assertFalse(proof.proved());
+    }
+    @Test void missingTickIsUnknownNotSeparation(){
+        var series=new ArrayList<>(uniform(100,.005,.2));series.remove(2); // tick 98 unobserved
+        var proof=GeometricLookbackSeparation.evaluate(series,100,-1,MIN);
+        assertEquals(Status.UNKNOWN,proof.status());assertEquals(Reason.TICK_MISSING_IN_WINDOW,proof.reason());
+    }
+    @Test void shapeChangeTruncatesHistoryAndBlocksTheCurrentTick(){
+        var current=new ArrayList<>(uniform(100,.005,.2));
+        current.set(4,new Instant(100,0,0,.005,false));
+        assertEquals(Reason.SHAPE_CHANGED_CURRENT_TICK,GeometricLookbackSeparation.evaluate(current,100,-1,MIN).reason());
+        var older=new ArrayList<>(uniform(100,.005,.2));
+        older.set(1,new Instant(97,0,0,.035,false)); // ticks 96..97 are no longer evidence
+        var proof=GeometricLookbackSeparation.evaluate(older,100,-1,MIN);
+        assertEquals(Reason.NO_SEPARATION_IN_LOOKBACK,proof.reason(),proof.brief());
+    }
+    @Test void tooSlowGeometricClosingIsRefused(){
+        var proof=GeometricLookbackSeparation.evaluate(uniform(100,.03,.04),100,-1,MIN);
+        assertEquals(Reason.GEOMETRIC_CLOSING_TOO_LOW,proof.reason(),proof.brief());
+    }
+    @Test void separationInsideTheRecordTickAfterATouchIsAmbiguous(){
+        var series=List.of(new Instant(99,0,0,.004,true),new Instant(100,0,0,.01,true),
+                new Instant(100,1,.025,.06,true),new Instant(100,2,.0375,.01,true));
+        var proof=GeometricLookbackSeparation.evaluate(series,100,-1,MIN);
+        assertEquals(Reason.CONTACT_TIME_AMBIGUOUS,proof.reason(),proof.brief());
+    }
+    @Test void instantsOutsideTheLookbackAreIgnored(){
+        var series=new ArrayList<>(uniform(100,.005,.2));
+        series.add(0,new Instant(90,0,0,5,true));
+        assertEquals(97,GeometricLookbackSeparation.evaluate(series,100,-1,MIN).separationTick());
+        assertEquals(Reason.NO_CURRENT_TICK_PRE,GeometricLookbackSeparation.evaluate(series.subList(0,3),100,-1,MIN).reason());
+    }
+
+    // ---------------- GLS on actual witness geometry and PRE poses ----------------
+    private static final String DIM="pdd:pleasefix_gls";
+    private static final UUID ID=UUID.fromString("0f0f0f0f-1234-4321-abcd-0123456789ab");
+    private static final String PLOT="PLOT:"+ID,WORLD="WORLD:"+DIM;
+    private static final GameImpactCredit.Pair PAIR=GameImpactCredit.Pair.canonical("pleasefix",DIM,new GameImpactCredit.Owner(PLOT,1),new GameImpactCredit.Owner(WORLD,1));
+    private static final Vec ZERO=new Vec(0,0,0);
+    private static final AABB CUBE=new AABB(0,0,0,1,1,1);
+    private static Pose lowered(double d){return new Pose(new Vec(0,-d,0),ZERO,new Vec(1,1,1),0,0,0,1);}
+    private static CollisionFrame.Snapshot pre(long tick,double d){
+        var body=new CollisionFrame.Body(ID,0,15,0,15,lowered(d),new Vec(0,.2,0),ZERO,ZERO,true,null,7);
+        return new CollisionFrame.Snapshot(tick,tick,DIM,CollisionFrame.Phase.PRE_SOLVER,List.of(body),true,ContactBatchStamp.UNKNOWN,
+                new CollisionFrame.PhysicsClock(0,1,.05),0);
+    }
+    private static NativeCollisionTelemetry.Contact record(long tick){
+        return new NativeCollisionTelemetry.Contact(7,-1,3000,0,1,0,0,-1,0,.5,65,.5,.5,65,.5,DIM,tick,
+                new NativeCollisionTelemetry.OwnerFrame(ID,lowered(0)),null,false);
+    }
+    @Test void lookbackProofUsesTheSameWitnessPairAtEveryPrePose(){
+        var history=new ArrayList<CollisionFrame.Snapshot>();
+        for(long t=96;t<=100;t++)history.add(pre(t,.005+.01*(100-t)));
+        var c=record(100);
+        var normal=NativeEffectDirection.verify(PAIR,List.of(c),history);
+        assertEquals(2,normal.owners().size(),normal.reason());
+        var plot=List.of(new DcrtContactBatch.Witness(new GameImpactCredit.Target(PLOT,"0,64,0","minecraft:stone"),new BlockPos(0,64,0),List.of(CUBE)));
+        var world=List.of(new DcrtContactBatch.Witness(new GameImpactCredit.Target(WORLD,"0,65,0","minecraft:stone"),new BlockPos(0,65,0),List.of(CUBE)));
+        boolean plotIsA=PAIR.a().stableKey().equals(PLOT);
+        var a=plotIsA?plot:world;var b=plotIsA?world:plot;
+        var proof=DcrtContactBatch.lookbackProof(PAIR,c,normal,a,b,history,-1);
+        assertEquals(Status.PROVED,proof.status(),proof.brief());
+        assertEquals(97,proof.separationTick());assertEquals(.035,proof.separationGap(),1e-9);
+        // The same witnesses touching since tick 98 are an existing contact, never a new impact.
+        var resting=new ArrayList<CollisionFrame.Snapshot>();
+        for(long t=96;t<=100;t++)resting.add(pre(t,t<98?.05:-.001));
+        assertEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,DcrtContactBatch.lookbackProof(PAIR,c,normal,a,b,resting,-1).reason());
+    }
+
+    // ---------------- Region isolation (§46.3) ----------------
+    @Test void ambiguousRecordWithholdsOnlyThisTickAndKeepsThePhase(){
+        var h=new DirectionalContactRegions();
+        var t=h.newTrack(new DirectionalContactRegions.Direction(new Vec(0,1,0),new Vec(0,-1,0)),10,false);
+        h.separated(t,11);h.separated(t,12);
+        assertEquals(DirectionalContactRegions.Phase.ARMED,t.phase);
+        h.isolate(t,13);
+        assertEquals(DirectionalContactRegions.Phase.ARMED,t.phase,"phase is not erased by an unroutable record");
+        assertEquals(13,t.ambiguousTick);assertEquals(0,t.gaps);assertEquals(-1,t.lastGap);
+        assertNotEquals(13,t.lastGap,"the prior two-gap re-entry certificate cannot be reused");
+        h.separated(t,14);assertEquals(DirectionalContactRegions.Phase.COOLING,t.phase,"the gap chain restarts");
+    }
+    @Test void isolationNeverAltersAPendingReservation(){
+        var h=new DirectionalContactRegions();
+        var t=h.newTrack(new DirectionalContactRegions.Direction(new Vec(0,1,0),new Vec(0,-1,0)),10,false);
+        h.reserve(t);long pending=t.pendingTick;
+        h.isolate(t,11);
+        assertEquals(pending,t.pendingTick);assertEquals(DirectionalContactRegions.Phase.PENDING_GRANT,t.phase);
+    }
+
+    // ---------------- Native-cap ARMED retention (§46.4) ----------------
+    @Test void cappedArmedPairKeepsArmedOnlyWithAPositiveGeometricGap(){
+        var a=new RealFixBoundsEvidence.Box(0,0,0,1,1,1);
+        assertTrue(RealFixRuntimeBridge.capArmedGap(false,a,new RealFixBoundsEvidence.Box(1.1,0,0,2,1,1),null));
+        assertFalse(RealFixRuntimeBridge.capArmedGap(false,a,new RealFixBoundsEvidence.Box(1.02,0,0,2,1,1),null),"inside 1/32");
+        assertFalse(RealFixRuntimeBridge.capArmedGap(false,a,new RealFixBoundsEvidence.Box(.9,0,0,2,1,1),null),"overlapping bounds");
+        assertFalse(RealFixRuntimeBridge.capArmedGap(false,null,a,null),"unknown bounds are not separation");
+        assertFalse(RealFixRuntimeBridge.capArmedGap(true,a,new RealFixBoundsEvidence.Box(5,5,5,6,6,6),null),"World needs its verified clearance");
+    }
+
+    // ---------------- Partial bilateral components (§46.5) ----------------
+    @Test void unreadableCellKeepsVerifiedPairsAndReservesTheFrontier(){
+        var found=SuperFixBilateralSurfaceTest.surface(false,true,true,0);
+        assertTrue(found.incomplete());
+        assertFalse(found.matches().isEmpty(),"verified pairs of the stopped component are kept");
+        assertTrue(found.matches().size()<25);
+        assertTrue(found.partialReservedA()>0&&found.partialReservedB()>0);
+        assertTrue(found.partialComponents()>0);
+        var centreB=SuperFixBilateralSurfaceTest.target(1,2,2);
+        assertTrue(found.matches().stream().noneMatch(m->centreB.equals(m.b())),"an unreadable cell is never paid");
+    }
+    @Test void partialComponentFIsSpreadAndUnresolvedShareIsNotRedistributed(){
+        var found=SuperFixBilateralSurfaceTest.surface(false,true,true,0);
+        var regions=SableContactRegions.mergeBilateralPairs(SuperFixBilateralSurfaceTest.roots(),found.matches());
+        var credit=new GameImpactCredit(GameImpactCredit.Settings.provisional());
+        var pair=SuperFixBilateralSurfaceTest.PAIR;
+        credit.step(new GameImpactCredit.Frame(pair,1,List.of(),true,false,null,null));
+        credit.step(new GameImpactCredit.Frame(pair,2,List.of(),true,false,null,null));
+        var decision=credit.step(new GameImpactCredit.Frame(pair,5,List.of(new GameImpactCredit.ObservedForce(7,-1,50_000,0)),false,true,
+                SuperFixBilateralSurfaceTest.target(0,0,0),SuperFixBilateralSurfaceTest.target(1,0,0)));
+        var ledger=new ContactCreditLedger();
+        var grant=ledger.issueContactSeeds(pair,decision,ContactCreditLedger.Source.SABLE_POST_EFFECT,regions,found.partialReservedA(),found.partialReservedB(),
+                (from,x,y,z)->ForcePropagation.Probe.empty(),t->new MaterialProperties(0,255,0,0,false),
+                GameImpactCredit.Settings.provisional(),DamageModel.Settings.defaults(),Map.of(),null,null);
+        assertTrue(grant.credited(),ledger.lastPropagationFailure());
+        var seeds=grant.propagationA().shares().stream().filter(s->s.layer()==0).mapToDouble(ForcePropagation.Share::allocatedF).toArray();
+        assertTrue(seeds.length>4,"more than the four Native corner records receive F");
+        double max=Arrays.stream(seeds).max().orElseThrow(),mean=Arrays.stream(seeds).average().orElseThrow();
+        assertTrue(max<=1.5*mean,"corner concentration "+max/mean);
+        assertTrue(grant.propagationA().directUnresolvedF()>0,"the frontier share stays unresolved");
+        assertEquals(grant.issuedQ(),grant.accounted(),1e-5);
+    }
+
+    // ---------------- §46.5 EXPERIMENTAL counterparts of the LEGACY all-or-nothing contracts ----------------
+    // The LEGACY methods (OriginFix/DuperFix/FinalFix/SuperFix surface tests) stay unchanged and run in the
+    // LEGACY `test` JVM. In EXPERIMENTAL an interrupted component publishes ONLY pairs that the strict
+    // bilateral overlap verified (a subset of the fully explored face), never an unknown/uncertain cell,
+    // keeps earlier closed components and existing Native evidence, and reserves the unexplored frontier.
+    private static void assertVerifiedPartial(BilateralContactSurface.Result partial,BilateralContactSurface.Result full){
+        assertTrue(partial.incomplete(),partial.gate());
+        assertFalse(full.incomplete(),full.gate());
+        assertFalse(partial.matches().isEmpty(),"verified pairs of the interrupted component are kept");
+        assertTrue(full.matches().containsAll(partial.matches()),"only individually verified pairs: "+partial.matches());
+        assertTrue(partial.matches().size()<full.matches().size(),"the unexplored part is not invented");
+        assertTrue(partial.partialComponents()>0);
+        assertTrue(partial.partialReservedA()>=1&&partial.partialReservedB()>=1,"frontier reserved as unresolved shares");
+    }
+    @Test void experimentalOverflowPublishesOnlyVerifiedPairsAndReservesTheFrontier(){
+        // counterpart of OriginFixSurfaceTest.overflowNeverPublishesAnIncompleteSurface
+        var partial=BilateralContactSurface.reconstruct(OriginFixSurfaceTest.frame(.5,.5,0),OriginFixSurfaceTest.twoSideReader(5,5),1);
+        var full=BilateralContactSurface.reconstruct(OriginFixSurfaceTest.frame(.5,.5,0),OriginFixSurfaceTest.twoSideReader(5,5),32768);
+        assertEquals(5,full.matches().size());
+        assertVerifiedPartial(partial,full);
+    }
+    @Test void experimentalFailedExpansionKeepsExistingEvidenceAndAddsOnlyVerifiedPairs(){
+        // counterpart of OriginFixSurfaceTest.failedExpansionDoesNotIntroduceAnyPendingSeeds
+        var a=OriginFixSurfaceTest.target(0,0,0);var b=OriginFixSurfaceTest.target(1,0,0);
+        var base=List.of(new ContactCreditLedger.Region(a,b));
+        var partial=BilateralContactSurface.reconstruct(OriginFixSurfaceTest.frame(.5,.5,0),OriginFixSurfaceTest.twoSideReader(5,5),1);
+        var merged=SableContactRegions.mergeBilateralPairs(base,partial.matches());
+        assertTrue(merged.containsAll(base));
+        var verifiedA=new HashSet<GameImpactCredit.Target>();var verifiedB=new HashSet<GameImpactCredit.Target>();
+        for(var m:partial.matches()){verifiedA.add(m.a());verifiedB.add(m.b());}
+        verifiedA.add(a);verifiedB.add(b);
+        for(var r:merged){
+            if(r.a()!=null)assertTrue(verifiedA.contains(r.a()),"no pending seed outside verified pairs: "+r);
+            if(r.b()!=null)assertTrue(verifiedB.contains(r.b()),"no pending seed outside verified pairs: "+r);
+        }
+    }
+    @Test void experimentalInterruptedBudgetPaysOnlyVerifiedPairs(){
+        // counterpart of DuperFixBilateralSurfaceTest.interruptedBudgetNeverPaysAPartialUnverifiedFace
+        var frame=DuperFixBilateralSurfaceTest.frame(DuperFixBilateralSurfaceTest.IDENTITY);
+        var partial=BilateralContactSurface.reconstruct(frame,DuperFixBilateralSurfaceTest.reader(5,5,false,false),4);
+        var full=BilateralContactSurface.reconstruct(frame,DuperFixBilateralSurfaceTest.reader(5,5,false,false),32768);
+        assertEquals(25,full.matches().size());
+        assertVerifiedPartial(partial,full);
+        assertTrue(partial.matches().size()<=4,"the pair budget still bounds the published pairs");
+    }
+    @Test void experimentalIncompleteFirstComponentPublishesOnlyVerifiedPairs(){
+        // counterpart of FinalFixContactSurfaceTest.incompleteFirstComponentMustNotPublishPartialFace
+        var frames=List.of(FinalFixContactSurfaceTest.frame(2.5),FinalFixContactSurfaceTest.frame(.5));
+        var partial=BilateralContactSurface.reconstructAll(frames,FinalFixContactSurfaceTest.twoComponents(),2);
+        var full=BilateralContactSurface.reconstructAll(frames,FinalFixContactSurfaceTest.twoComponents(),32);
+        assertEquals(8,full.matches().size());
+        assertVerifiedPartial(partial,full);
+        assertTrue(partial.matches().size()<=2);
+    }
+    @Test void experimentalLaterOverflowKeepsTheEarlierClosedComponent(){
+        // counterpart of FinalFixContactSurfaceTest.laterBudgetOverflowCannotDiscardEarlierCompleteComponent
+        var frames=List.of(FinalFixContactSurfaceTest.frame(.5),FinalFixContactSurfaceTest.frame(2.5));
+        var partial=BilateralContactSurface.reconstructAll(frames,FinalFixContactSurfaceTest.twoComponents(),3);
+        var full=BilateralContactSurface.reconstructAll(frames,FinalFixContactSurfaceTest.twoComponents(),32);
+        assertVerifiedPartial(partial,full);
+        assertTrue(partial.matches().contains(new BilateralContactSurface.Match(FinalFixContactSurfaceTest.target(0,0),FinalFixContactSurfaceTest.target(1,0))),
+                "the first closed face retains proof");
+        assertTrue(partial.matches().size()<=3);
+    }
+    @Test void experimentalUncertainExteriorIsNeverPublishedOrCachedAsNoncontact(){
+        // counterpart of FinalFixContactSurfaceTest.unknownExteriorCannotBeCachedAsKnownNoncontact
+        var known=FinalFixContactSurfaceTest.twoComponents();
+        var reader=new BilateralContactSurface.ShapeReader(){
+            boolean unknown;
+            public BilateralContactSurface.Cell get(int side,BlockPos p){return known.get(side,p);}
+            public boolean exposed(int side,FrameMath.Vec p,com.physicaldestroydeform.deform.MovePlan.SignedAxes axis){
+                if(p.x()>3&&p.x()<4){unknown=true;return false;}return true;
+            }
+            public boolean takeUncertainExterior(){boolean b=unknown;unknown=false;return b;}
+        };
+        var frames=List.of(FinalFixContactSurfaceTest.frame(.5),FinalFixContactSurfaceTest.frame(2.5),FinalFixContactSurfaceTest.frame(4.5));
+        var partial=BilateralContactSurface.reconstructAll(frames,reader,32);
+        var full=BilateralContactSurface.reconstructAll(frames,known,32);
+        assertVerifiedPartial(partial,full);
+        var uncertainA=FinalFixContactSurfaceTest.target(0,3);var uncertainB=FinalFixContactSurfaceTest.target(1,3);
+        assertTrue(partial.matches().stream().noneMatch(m->m.a().equals(uncertainA)||m.b().equals(uncertainB)),
+                "an uncertain exterior is neither published nor treated as known noncontact");
+        assertTrue(partial.matches().contains(new BilateralContactSurface.Match(FinalFixContactSurfaceTest.target(0,0),FinalFixContactSurfaceTest.target(1,0))));
+    }
+    @Test void experimentalUnknownShapeKeepsTheCertifiedNativeCornerPairs(){
+        // counterpart of SuperFixBilateralSurfaceTest.unknownShapeEvidenceMustNotReplaceACertifiedNativeCornerPair
+        var partial=SuperFixBilateralSurfaceTest.surface(false,true,true,0);
+        var full=SuperFixBilateralSurfaceTest.surface(false,false,false,0);
+        assertEquals(25,full.matches().size());
+        assertVerifiedPartial(partial,full);
+        var unknown=SuperFixBilateralSurfaceTest.target(1,2,2);
+        assertTrue(partial.matches().stream().noneMatch(m->m.b().equals(unknown)),"the unknown cell is never paired");
+        var merged=SableContactRegions.mergeBilateralPairs(SuperFixBilateralSurfaceTest.roots(),partial.matches());
+        assertTrue(merged.containsAll(SuperFixBilateralSurfaceTest.roots()),"certified Native corner pairs are not replaced");
+        assertTrue(merged.stream().noneMatch(r->unknown.equals(r.b())));
+    }
+
+    // ---------------- Mode gating ----------------
+    @Test void everyPleaseFixPathIsActualOnlyInExperimental(){
+        assertTrue(PleaseFixSettings.glsActive());assertTrue(PleaseFixSettings.regionIsolationActive());
+        assertTrue(PleaseFixSettings.capArmedRetentionActive());assertTrue(PleaseFixSettings.partialComponentsActive());
+        StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));
+        assertFalse(PleaseFixSettings.glsActive());assertFalse(PleaseFixSettings.regionIsolationActive());
+        assertFalse(PleaseFixSettings.capArmedRetentionActive());assertFalse(PleaseFixSettings.partialComponentsActive());
+        // LEGACY keeps the historical discard of an incomplete component.
+        var legacy=SuperFixBilateralSurfaceTest.surface(false,true,true,0);
+        assertTrue(legacy.matches().isEmpty());assertEquals(0,legacy.partialReservedA());
+        StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));
+        PleaseFixSettings.override(PleaseFixSettings.disabled());
+        assertFalse(PleaseFixSettings.glsActive());
+        assertTrue(PleaseFixSettings.summary().contains(PleaseFixSettings.REVISION));
+    }
+    @Test void glsWindowRetainsTheLookbackAndThePendingTtl(){
+        var h=new RootFix3PreHistory();
+        for(long t=90;t<=100;t++)h.append(List.of(pre(t,.01)),t);
+        var w=h.lookback(DIM,100);
+        assertEquals(GeometricLookbackSeparation.LOOKBACK_TICKS+1,w.size());
+        assertEquals(96,w.getFirst().serverTick());assertEquals(100,w.getLast().serverTick());
+        h.prune(100+PlotImpactScheduler.PENDING_TTL_TICKS);
+        assertEquals(GeometricLookbackSeparation.LOOKBACK_TICKS+1,h.lookback(DIM,100).size(),"a deferred impact keeps its original window");
+        assertFalse(h.lookbackIncomplete(DIM,100));
+    }
+}

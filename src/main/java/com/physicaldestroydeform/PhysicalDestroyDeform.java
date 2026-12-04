@@ -26,6 +26,7 @@ import com.physicaldestroydeform.plot.PlotPhysicsProbe;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.OnDatapackSyncEvent;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -40,7 +41,7 @@ import org.slf4j.LoggerFactory;
 @Mod(PhysicalDestroyDeform.MOD_ID)
 public final class PhysicalDestroyDeform {
     public static final String MOD_ID = "physical_destroy_deform";
-    public static final String BUILD_VERSION = "0.6.1-rootFix-buildFix";
+    public static final String BUILD_VERSION = "0.6.1-pleaseFix";
     private static final Logger LOGGER = LoggerFactory.getLogger(PhysicalDestroyDeform.class);
     private final AcceptanceReport acceptanceReport = new AcceptanceReport();
     private final RealFixRuntimeBridge bridge = new RealFixRuntimeBridge();
@@ -58,6 +59,7 @@ public final class PhysicalDestroyDeform {
         NeoForge.EVENT_BUS.addListener(this::onDatapackSync);
         NeoForge.EVENT_BUS.addListener(this::onServerStopped);
         NeoForge.EVENT_BUS.addListener(this::onServerTick);
+        NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         LOGGER.info("[PDD-DIAG] INIT modId={} version={} releaseSpec=IDS-1.0.10 policyMath=IDS-1.0.7 source=SABLE_ORIGINAL_POST_EFFECT " +
                 "target=NATIVE_OWNER_LOCAL_DIRECT_CERTIFIED_BILATERAL_OPTIONAL state=DCRT_CONSERVATIVE_REGION_LEDGER " +
                 "worldMutation=WORLD_STATIC_ONLY plotMutation=SABLE_PLOT",MOD_ID,BUILD_VERSION);
@@ -84,7 +86,11 @@ public final class PhysicalDestroyDeform {
         var catwalk=net.minecraft.resources.ResourceLocation.tryParse("copycats:copycat_catwalk");
         if(catwalk!=null){ if(RogTrace.legacySlot(LogSelection.Channel.COPYCAT)) LOGGER.info("[PDD-COPYCAT] phase=REGISTRY id={} blockRegistered={} itemRegistered={} authority=NONE",
                 catwalk,net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(catwalk),net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(catwalk)); }
-        bridge.loadPreview(event.getServer(), LOGGER);
+        LOGGER.info("[PDD-ROOTFIX3] phase=START {} modeLockedUntilRestart=true",bridge.rootFix3Status());
+        LOGGER.info("[PDD-LOGS] phase=START {}",LogSelection.startupReport());
+        LOGGER.info("[PDD-STABILIZER] phase=START {}",com.physicaldestroydeform.collision.StabilizerSettings.current().summary());
+        LOGGER.info("[PDD-PLEASEFIX] phase=START {}",com.physicaldestroydeform.collision.PleaseFixSettings.summary());
+        bridge.startSession(LOGGER);
         try {
             worldCommit=new WorldCommitService(event.getServer(),
                     com.physicaldestroydeform.DamageModel.Settings.fromSystemProperties(),LOGGER);
@@ -119,9 +125,27 @@ public final class PhysicalDestroyDeform {
             WorldBlockMutationTracker.attachPlot(null);
             LOGGER.error("[PDD-STRESS-LEDGER] phase=START status=HALTED reason=JOURNAL_INIT_FAILED mutations=OFF",unsafeStressJournal);
         }
-        LOGGER.info("[PDD-0.6.1] phase=START revision=0.6.1-rootFix-buildFix CONTACT_ELASTIC_ALPHA04_PERSISTENT_CONTACT bridge=READ_ONLY nativeScalar=GAME_FORCE_PROXY " +
+        LOGGER.info("[PDD-0.6.1] phase=START revision=0.6.1-pleaseFix CONTACT_ELASTIC_ALPHA04_PERSISTENT_CONTACT bridge=READ_ONLY nativeScalar=GAME_FORCE_PROXY " +
                 "newNativeABI=NOT_REQUIRED customNullCallback=DISABLED faceRecovery=EXACT_PLUS_PAIRED_LOCAL_GAME_PATCH worldMutation={} plotMutation={} ",
                 worldCommit==null?"DISABLED":"WORLD_STATIC_ONLY",plotCommit==null?"DISABLED":"SABLE_PLOT");
+    }
+    /** rootFix3-fix operator log marker: {@code /pdd mark <label>} (permission 2). Logging
+     * only: a marker line plus the rootFix3 counters accumulated since the previous marker,
+     * so each in-game test segment can be read from its own START/END delta. */
+    private void onRegisterCommands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(net.minecraft.commands.Commands.literal("pdd")
+                .requires(source->source.hasPermission(2))
+                .then(net.minecraft.commands.Commands.literal("mark")
+                        .then(net.minecraft.commands.Commands.argument("label",com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                .executes(context->{
+                                    String label=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"label");
+                                    var server=context.getSource().getServer();
+                                    long tick=server==null?-1:server.getTickCount();
+                                    LOGGER.info("[PDD-MARK] label=\"{}\" serverTick={} by={}",label,tick,context.getSource().getTextName());
+                                    bridge.rootFix3Mark(label,tick);
+                                    context.getSource().sendSuccess(()->net.minecraft.network.chat.Component.literal("[PDD] mark "+label+" @tick "+tick),true);
+                                    return 1;
+                                }))));
     }
     private void onDatapackSync(OnDatapackSyncEvent event) {
         if (event.getPlayer()==null) MaterialRegistry.rebuild(event.getPlayerList().getServer(), LOGGER);
@@ -132,11 +156,13 @@ public final class PhysicalDestroyDeform {
         // Each cleanup owns its failures so a failed checkpoint cannot retain later session resources.
         boolean clean=cleanup("lineage-stack",NativeLineageTransfer::expire);
         clean&=cleanup("lineage-recovery",LineageRecovery::clear);
-        clean&=cleanup("preview",()->bridge.savePreview(event.getServer(), LOGGER));
         clean&=cleanup("stress",()->{if(stress!=null)try{stress.stop();}finally{stress=null;}});
         clean&=cleanup("world",()->{if(worldCommit!=null)try{worldCommit.stop();}finally{worldCommit=null;}});
         WorldBlockMutationTracker.attach(null);WorldBlockMutationTracker.attachPlot(null);
         clean&=cleanup("plot",()->{if(plotCommit!=null)try{plotCommit.stop();}finally{plotCommit=null;}});
+        LOGGER.info("[PDD-ROOTFIX3] phase=STOP {}",bridge.rootFix3Summary());
+        LOGGER.info("[PDD-STABILIZER] phase=STOP {}",com.physicaldestroydeform.collision.NativeEffectDirection.intervalSummary());
+        clean&=cleanup("rootfix3-ledger",()->bridge.rootFix3Report("STOP"));
         clean&=cleanup("bridge",bridge::clear);
         clean&=cleanup("material-cache",TargetMaterials::clearSession);
         clean&=cleanup("material-registry",MaterialRegistry::clear);

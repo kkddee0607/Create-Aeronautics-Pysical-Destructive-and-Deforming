@@ -24,16 +24,16 @@ class FinalFixContactSurfaceTest {
     private static final String OWNER_A="PLOT:"+PLOT_UUID,OWNER_B="WORLD:"+DIM;
     private static final GameImpactCredit.Pair PAIR=GameImpactCredit.Pair.canonical("finalfix",DIM,
             new GameImpactCredit.Owner(OWNER_A,1),new GameImpactCredit.Owner(OWNER_B,1));
-    private static GameImpactCredit.Target target(int side,int x){
+    static GameImpactCredit.Target target(int side,int x){
         return new GameImpactCredit.Target(side==0?OWNER_A:OWNER_B,x+","+(side==0?64:65)+",0","minecraft:stone");
     }
-    private static BilateralContactSurface.Frame frame(double x){
+    static BilateralContactSurface.Frame frame(double x){
         return new BilateralContactSurface.Frame(POSE,POSE,DOWN,UP,
                 new FrameMath.Vec(x,65,.5),new FrameMath.Vec(x,65,.5));
     }
     /** Two disconnected contact components: one isolated cell and a long face.
      * A real Native anchor is available at each component. */
-    private static BilateralContactSurface.ShapeReader twoComponents(){
+    static BilateralContactSurface.ShapeReader twoComponents(){
         return new BilateralContactSurface.ShapeReader(){
             @Override public BilateralContactSurface.Cell get(int side,BlockPos p){
                 if(p.getY()!=(side==0?64:65)||p.getZ()!=0||p.getX()<0||p.getX()>8||p.getX()==1)

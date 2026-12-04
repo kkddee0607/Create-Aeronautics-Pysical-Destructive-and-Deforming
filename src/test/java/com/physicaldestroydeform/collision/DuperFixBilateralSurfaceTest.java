@@ -17,19 +17,19 @@ class DuperFixBilateralSurfaceTest {
     private static final String PLOT="PLOT:"+ID;
     private static final FrameMath.Vec ZERO=new FrameMath.Vec(0,0,0);
     private static final FrameMath.Vec ONE=new FrameMath.Vec(1,1,1);
-    private static final FrameMath.Pose IDENTITY=new FrameMath.Pose(ZERO,ZERO,ONE,0,0,0,1);
+    static final FrameMath.Pose IDENTITY=new FrameMath.Pose(ZERO,ZERO,ONE,0,0,0,1);
     private static final AABB CUBE=new AABB(0,0,0,1,1,1);
     private static final GameImpactCredit.Pair PAIR=GameImpactCredit.Pair.canonical("duper",DIM,
             new GameImpactCredit.Owner(PLOT,1),new GameImpactCredit.Owner(WORLD,1));
-    private static GameImpactCredit.Target target(int side,int x,int z){
+    static GameImpactCredit.Target target(int side,int x,int z){
         return new GameImpactCredit.Target(side==0?PLOT:WORLD,x+","+(side==0?64:65)+","+z,"minecraft:stone");
     }
-    private static BilateralContactSurface.Frame frame(FrameMath.Pose pose){
+    static BilateralContactSurface.Frame frame(FrameMath.Pose pose){
         var a=new com.physicaldestroydeform.deform.MovePlan.SignedAxes(0,-1,0,true,5);
         var b=new com.physicaldestroydeform.deform.MovePlan.SignedAxes(0,1,0,true,5);
         return new BilateralContactSurface.Frame(pose,pose,a,b,new FrameMath.Vec(.5,65,.5),new FrameMath.Vec(.5,65,.5));
     }
-    private static BilateralContactSurface.ShapeReader reader(int aWidth,int bWidth,boolean hole,boolean internal){
+    static BilateralContactSurface.ShapeReader reader(int aWidth,int bWidth,boolean hole,boolean internal){
         return new BilateralContactSurface.ShapeReader(){
             @Override public BilateralContactSurface.Cell get(int side,BlockPos p){
                 int w=side==0?aWidth:bWidth;

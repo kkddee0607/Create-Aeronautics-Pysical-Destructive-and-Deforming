@@ -16,6 +16,8 @@ public final class RogTrace {
     private static final int INTERVAL=Math.max(20,Math.min(1200,Integer.getInteger("pdd.rog.summaryTicks",100)));
     private static final ThreadLocal<State> SERVER=new ThreadLocal<>();
     private static final int MAX_REASONS=64;
+    static final int MAX_REJECTION_KEYS=1024;
+    private static final boolean REJECT_ENABLED=ENABLED&&(LogSelection.enabled(LogSelection.Channel.CONTACT)||LogSelection.enabled(LogSelection.Channel.NATIVE));
     private static final int CHAR_CAP=Math.max(0,Math.min(1_048_576,Integer.getInteger("pdd.rog.maxCharsPerTick",32768)));
     private static final int LINE_CAP=8192;
     private static final int SEED_LIMIT=Math.max(0,Math.min(4096,Integer.getInteger("pdd.rog.seedLimit",128)));
@@ -49,6 +51,34 @@ public final class RogTrace {
         Object dimension,runtimePair,pair;
         long nativeTick=-1,episode=-1;
         String stressJob;
+        /** rootFix-rogFix rejection ledger: session totals per rule|reason, bounded. */
+        final LinkedHashMap<String,long[]> rejections=new LinkedHashMap<>();
+        long rejectionOverflow;
+        void reject(String rule,String reason){
+            String r=rule==null||rule.isBlank()?"UNKNOWN_RULE":rule.length()>48?rule.substring(0,48):rule;
+            String why=reason==null||reason.isBlank()?"UNSPECIFIED":reason.length()>120?reason.substring(0,120):reason;
+            String key=r+"|"+why;
+            var c=rejections.get(key);
+            if(c==null){
+                if(rejections.size()>=MAX_REJECTION_KEYS-1){key=r+"|OTHER_REASONS";rejectionOverflow++;c=rejections.get(key);}
+                if(c==null){c=new long[1];rejections.put(key,c);}
+            }
+            c[0]++;
+        }
+        long rejected(String rule,String reason){var c=rejections.get(rule+"|"+reason);return c==null?0:c[0];}
+        /** One line per rule, reasons in descending count order (ties by first appearance). */
+        Map<String,String> rejectionSummary(){
+            var byRule=new LinkedHashMap<String,List<Map.Entry<String,long[]>>>();
+            for(var e:rejections.entrySet())byRule.computeIfAbsent(e.getKey().substring(0,e.getKey().indexOf('|')),k->new ArrayList<>()).add(e);
+            var out=new LinkedHashMap<String,String>();
+            byRule.forEach((rule,list)->{
+                var sorted=new ArrayList<>(list);sorted.sort((x,y)->Long.compare(y.getValue()[0],x.getValue()[0]));
+                long total=0;var j=new StringJoiner(",","{","}");
+                for(var e:sorted){total+=e.getValue()[0];j.add(e.getKey().substring(rule.length()+1)+":"+e.getValue()[0]);}
+                out.put(rule,"total="+total+" reasons="+j);
+            });
+            return out;
+        }
         State(String session,int cap,int perStage,int repeat,long interval){this(session,cap,perStage,repeat,interval,0);}
         State(String session,int cap,int perStage,int repeat,long interval,int aggregateReserve){
             this.session=session;this.cap=cap;this.perStage=perStage;this.repeat=repeat;this.interval=interval;
@@ -165,6 +195,16 @@ public final class RogTrace {
         var s=SERVER.get();return s!=null&&(TRACE_EPISODE<0||s.episode==TRACE_EPISODE);
     }
     public static boolean stageEnabled(Stage stage){return enabled()&&LogSelection.stage(stage);}
+    /** rootFix-rogFix: true only when the rejection ledger records (contact or native
+     * channel). Callers use it to skip diagnostic-only computation; never authority. */
+    public static boolean rejectEnabled(){return REJECT_ENABLED&&SERVER.get()!=null;}
+    /** Count one rejection of a suspected approval rule. Totals are printed as
+     * [PDD-ROG-REJECT] with every SUMMARY and at STOP, independent of line budgets. */
+    public static void reject(String rule,String reason){
+        if(!REJECT_ENABLED)return;
+        try{var s=SERVER.get();if(s!=null)s.reject(rule,reason);}
+        catch(RuntimeException|LinkageError ignored){/* diagnostics only */}
+    }
     public static boolean rawSelected(){return traceSelected()&&(DiagnosticMode.trace()||TRACE_EPISODE>=0)&&stageEnabled(Stage.R01);}
     public static int seedLimit(){return SEED_LIMIT;}
     public static boolean sample(Stage stage,String reason){
@@ -206,6 +246,8 @@ public final class RogTrace {
         try{
             for(var stage:Stage.values())if(!s.counts.get(stage).isEmpty())
                 LOG.info("[PDD-ROG-{}] phase={} session={} windowTick={} counts=seen/selected/suppressed {} loggingFailures={} authority=NONE",stage,phase,s.session,s.tick,s.summary(stage),s.loggingFailures);
+            if(!s.rejections.isEmpty())for(var e:s.rejectionSummary().entrySet())
+                LOG.info("[PDD-ROG-REJECT] phase={} session={} windowTick={} rule={} {} keyOverflow={} scope=SESSION_TOTAL authority=NONE",phase,s.session,s.tick,e.getKey(),e.getValue(),s.rejectionOverflow);
             if(LogSelection.enabled(LogSelection.Channel.PERF)){
             long seen=0,selected=0;
             for(var map:s.counts.values())for(var count:map.values()){seen+=count.seen;selected+=count.selected;}

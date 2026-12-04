@@ -48,6 +48,17 @@ public final class SableFrameCapture {
         var stamp=ContactBatchStamp.capture(level);
         ServerSubLevelContainer container=SubLevelContainer.getContainer(level);
         var bodies=new ArrayList<Body>();
+        CollisionFrame.PhysicsClock clock=CollisionFrame.PhysicsClock.UNKNOWN;
+        if(phase==Phase.PRE_SOLVER)try {
+            int count=system.getConfig().substepsPerTick;
+            double partial=system.getPartialPhysicsTick();
+            double scaled=partial*count;
+            if(count>0 && count<=1024 && Double.isFinite(scaled)
+                    && Math.abs(scaled-Math.rint(scaled))<1e-7) {
+                clock=new CollisionFrame.PhysicsClock((int)Math.rint(scaled)-1,count,0.05/count);
+            }
+        } catch(RuntimeException|LinkageError unavailable) { /* preserve UNKNOWN; never disturb the physics tick */ }
+        long shapeRevision=RootFix3ShapeRevision.current();
         if(container!=null)for(ServerSubLevel sub:container.getAllSubLevels()) {
             if(sub==null||sub.isRemoved())continue;
             try {
@@ -72,10 +83,10 @@ public final class SableFrameCapture {
             }catch(RuntimeException broken) {
                 BODY_ERRORS.increment();
                 // Malformed bodies are not silently mapped to a world block. See per-step validity gate.
-                return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,false,stamp);
+                return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,false,stamp,clock,shapeRevision);
             }
         }
-        return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,container!=null,stamp);
+        return new Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),phase,bodies,container!=null,stamp,clock,shapeRevision);
     }
     /** Event is emitted by Sable after prePhysicsTick, before solver physicsTick. */
     public static void onPre(SubLevelPhysicsSystem system) {
@@ -92,7 +103,33 @@ public final class SableFrameCapture {
     }
     /** PRE_INPUT remains the original authority. PRE_STEP is sampled solely to
      * investigate queued-force timing; legacy effects have no substep tag. */
+    // stabilizerFix §43.5: bounded PRE_INPUT vs PRE_STEP evidence (every 256th solver step).
+    private static final java.util.concurrent.atomic.AtomicLong PRE_STEP_CALLS=new java.util.concurrent.atomic.AtomicLong(),
+            PRE_STEP_BODIES=new java.util.concurrent.atomic.AtomicLong(),PRE_STEP_SAME_POSE=new java.util.concurrent.atomic.AtomicLong(),
+            PRE_STEP_VELOCITY_CHANGED=new java.util.concurrent.atomic.AtomicLong(),PRE_STEP_POSE_CHANGED=new java.util.concurrent.atomic.AtomicLong();
+    static final int PRE_STEP_SAMPLE_EVERY=256;
+    public static String preStepSummary(){
+        return "sampledBodies="+PRE_STEP_BODIES.get()+" samePose="+PRE_STEP_SAME_POSE.get()+" poseChanged="+PRE_STEP_POSE_CHANGED.get()
+                +" velocityChangedByQueuedForces="+PRE_STEP_VELOCITY_CHANGED.get()+" preStepAuthority=NONE";
+    }
+    private static void samplePreStep(SubLevelPhysicsSystem system){
+        if(!StabilizerSettings.current().evaluates())return;
+        if(PRE_STEP_CALLS.incrementAndGet()%PRE_STEP_SAMPLE_EVERY!=0)return;
+        try{
+            var old=ACTIVE.get(system);if(old==null)return;
+            var step=capture(system,old.epoch(),Phase.PRE_STEP);
+            var prior=new java.util.HashMap<java.util.UUID,Body>();for(var body:old.bodies())prior.put(body.plotId(),body);
+            for(var body:step.bodies()){
+                var c=StabilizerMotion.comparePreStep(prior.get(body.plotId()),body);
+                if(!c.usable())continue;
+                PRE_STEP_BODIES.incrementAndGet();
+                (c.samePose()?PRE_STEP_SAME_POSE:PRE_STEP_POSE_CHANGED).incrementAndGet();
+                if(c.linearDelta()>0||c.angularDelta()>0)PRE_STEP_VELOCITY_CHANGED.incrementAndGet();
+            }
+        }catch(RuntimeException|LinkageError ignored){/* diagnostic only */}
+    }
     public static void onPreStep(SubLevelPhysicsSystem system){
+        samplePreStep(system);
         if(!LogSelection.enabled(LogSelection.Channel.NATIVE)||!DiagnosticMode.debug())return;
         try{
             var old=ACTIVE.get(system);if(old==null)return;

@@ -331,22 +331,24 @@ public final class SableContactRegions {
             var surfaceEvidence=new java.util.ArrayList<BilateralContactSurface.Match>();
             int pairRemaining=budget;
             var validFrames=new java.util.ArrayList<BilateralContactSurface.Frame>();
-            var authorizationFrames=new LinkedHashMap<NativeCollisionTelemetry.Contact,BilateralContactSurface.Frame>();
+            // pleaseFix §46.5: unresolved frontier shares of partially adopted components.
+            final int[] partialReserved={0,0};
+            var authorizationFrames=new LinkedHashMap<NativeCollisionTelemetry.Contact,List<BilateralContactSurface.Frame>>();
             if(remainingSurface[0]>0&&remainingSurface[1]>0){
                 int ordinal=0;boolean calibrationLogged=false;
                 for(var witness:visitedRecords){
                     int index=ordinal++;
                     if(witness==null){surfaceRejected++;continue;}
-                    var frame=BilateralContactSurface.fromRecord(pair,witness,witness.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
-                    if(frame==null){
+                    var frames=BilateralContactSurface.exactFrames(pair,witness,witness.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
+                    if(frames.isEmpty()){
                         surfaceRejected++;
                         if(!calibrationLogged&&RogTrace.rawSelected()){
-                            ContactPoseDiagnostics.observe(pair,witness,index,directions.diagnosticPreFrames(),nativeBatch);
+                            ContactPoseDiagnostics.observe(witness,index,directions.diagnosticPreFrames());
                             calibrationLogged=true;
                         }
                         continue;
                     }
-                    validFrames.add(frame);authorizationFrames.put(witness,frame);
+                    validFrames.addAll(frames);authorizationFrames.put(witness,frames);
                 }
                 if(!validFrames.isEmpty()){
                     // Helpers must share a proved region and legacy source cohort.
@@ -355,11 +357,11 @@ public final class SableContactRegions {
                     if(collected.verified()&&!coverage.isEmpty())for(var entry:coverage.entrySet()){
                         var c=entry.getKey();if(visitedRecords.contains(c))continue;
                         var key=DcrtContactBatch.CoverageKey.of(c);if(key==null)continue;
-                        var frame=BilateralContactSurface.fromRecord(pair,c,c.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
-                        if(frame==null)continue;
+                        var frames=BilateralContactSurface.exactFrames(pair,c,c.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
+                        if(frames.isEmpty())continue;
                         var linked=authorizationFrames.entrySet().stream().filter(e->Objects.equals(coverage.get(e.getKey()),entry.getValue())
-                                &&key.equals(DcrtContactBatch.CoverageKey.of(e.getKey()))).map(Map.Entry::getValue).toList();
-                        if(!linked.isEmpty())helpers.add(new BilateralContactSurface.Helper(frame,linked));
+                                &&key.equals(DcrtContactBatch.CoverageKey.of(e.getKey()))).flatMap(e->e.getValue().stream()).toList();
+                        if(!linked.isEmpty())for(var frame:frames)helpers.add(new BilateralContactSurface.Helper(frame,linked));
                     }
                     if(RogTrace.evidenceSlot(Stage.R04,"EXACT_HELPER_SUMMARY"))RogTrace.detail(Stage.R04,"EXACT_HELPER_SUMMARY","authorizedFrames={} candidateHelpers={} policy=SAME_FRAME_COHORT_CLOSED_COMPONENT",validFrames.size(),helpers.size());
                     // All native anchors sharing an exact effect pose/face
@@ -372,6 +374,7 @@ public final class SableContactRegions {
                     if(found.incomplete()||surfaceReadLimited[0]||surfaceReadLimited[1])surfaceRejected++;
                     surfaceMatches=found.matches().size();
                     surfaceEvidence.addAll(found.matches());
+                    partialReserved[0]+=found.partialReservedA();partialReserved[1]+=found.partialReservedB();
                 }
             }
         var merged=mergeBilateralPairs(collected.regions(),surfaceEvidence);
@@ -381,13 +384,14 @@ public final class SableContactRegions {
         var a=new HashSet<GameImpactCredit.Target>();var b=new HashSet<GameImpactCredit.Target>();
         for(var r:merged){if(r.a()!=null)a.add(r.a());if(r.b()!=null)b.add(r.b());}
         var t=collected.trace();
-        var next=new Result(merged,merged.equals(collected.regions())?collected.status():a.isEmpty()||b.isEmpty()||collected.rejected()>0||collected.unknownA()>0||collected.unknownB()>0||!a.containsAll(collected.ambiguousA())||!b.containsAll(collected.ambiguousB())?Status.PARTIAL:Status.PROVED,
+        int unknownA=Math.addExact(collected.unknownA(),partialReserved[0]),unknownB=Math.addExact(collected.unknownB(),partialReserved[1]);
+        var next=new Result(merged,merged.equals(collected.regions())&&partialReserved[0]==0&&partialReserved[1]==0?collected.status():a.isEmpty()||b.isEmpty()||collected.rejected()>0||unknownA>0||unknownB>0||!a.containsAll(collected.ambiguousA())||!b.containsAll(collected.ambiguousB())?Status.PARTIAL:Status.PROVED,
                 ca,cb,collected.rejected(),a.isEmpty()?collected.methodA():"R2_BILATERAL",b.isEmpty()?collected.methodB():"R2_BILATERAL",
                 new Trace(merged.isEmpty()?t.failure():AuditFailure.NONE,t.sourceIndex(),t.processedRecords(),remainingSurface[0],remainingSurface[1],
                         t.requestedA(),t.requestedB(),a.size(),b.size(),merged.size(),t.rejectedContacts(),
                         t.detail()+" bilateralPairs="+surfaceMatches+" surfaceChecks="+surfacePairChecks+" surfaceRejected="+surfaceRejected+
                                 " surfaceBudgetA="+surfaceReadLimited[0]+" surfaceBudgetB="+surfaceReadLimited[1]),
-                collected.ambiguousA(),collected.ambiguousB(),collected.unknownA(),collected.unknownB(),collected.groupsA(),collected.groupsB(),Set.of(),collected.sourceGroupsA(),collected.sourceGroupsB());
+                collected.ambiguousA(),collected.ambiguousB(),unknownA,unknownB,collected.groupsA(),collected.groupsB(),Set.of(),collected.sourceGroupsA(),collected.sourceGroupsB());
         int reservedA=next.reservedA(),reservedB=next.reservedB();
         if((long)a.size()+reservedA>ContactCreditLedger.MAX_TARGETS_PER_SIDE||
                 (long)b.size()+reservedB>ContactCreditLedger.MAX_TARGETS_PER_SIDE)return withStats(new Result(collected.regions(),collected.status(),ca,cb,collected.rejected(),collected.methodA(),collected.methodB(),collected.trace(),collected.ambiguousA(),collected.ambiguousB(),collected.unknownA(),collected.unknownB(),collected.groupsA(),collected.groupsB(),Set.of(),collected.sourceGroupsA(),collected.sourceGroupsB()),nativeBatch);
