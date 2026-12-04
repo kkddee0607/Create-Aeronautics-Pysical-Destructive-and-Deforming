@@ -142,6 +142,31 @@ final class DirectionalContactRegions {
         if(t.pendingTick>=0)return;
         t.gaps=0;t.lastGap=-1;t.observed=true;
     }
+    /** pleaseFix2 (IDS 1.0.17 §47.1): several old regions of one direction that a single Native
+     * record may belong to are, physically, one contact spot whose identity can no longer be
+     * told apart. Isolating them every tick (1.0.16) withholds that spot forever; in game 95% of
+     * all region verdicts were this deadlock (a region last seen 1,700 ticks earlier kept a
+     * live one unroutable). They are merged into the most recently seen one with the MOST
+     * conservative latch: consumed if any was consumed, the latest credit tick, and a fresh
+     * observation (no gap chain) unless every one was ARMED. A merge can therefore only remove
+     * authority, never create it; a later grant still needs a new separation proof (local gap,
+     * PRE gap or GLS) after {@code lastCredit}. A pending reservation is never merged.
+     * @return the surviving track, or {@code null} when nothing was merged */
+    Track merge(List<Track> candidates,long tick){
+        if(candidates==null||candidates.size()<2)return null;
+        for(var t:candidates)if(t==null||t.pendingTick>=0||!tracks.contains(t))return null;
+        Track survivor=candidates.getFirst();
+        for(var t:candidates)if(t.lastSeen>survivor.lastSeen||t.lastSeen==survivor.lastSeen&&t.id<survivor.id)survivor=t;
+        boolean allArmed=true,consumed=false;long lastCredit=-1;
+        for(var t:candidates){allArmed&=t.phase==Phase.ARMED;consumed|=t.consumed;lastCredit=Math.max(lastCredit,t.lastCredit);}
+        for(var t:candidates)if(t!=survivor)tracks.remove(t);
+        survivor.consumed=consumed;survivor.lastCredit=lastCredit;survivor.retry=false;survivor.observed=true;
+        // A multi-region union is never a local world-clearance footprint.
+        survivor.footprint=null;
+        if(!allArmed){survivor.gaps=0;survivor.lastGap=-1;survivor.phase=consumed?Phase.ACTIVE_SPENT:Phase.OBSERVED_UNSPENT;}
+        return survivor;
+    }
+    boolean alive(Track t){return t!=null&&tracks.contains(t);}
     void fullSeparation(long tick){for(var t:tracks)separated(t,tick);}
     /** Missing native coverage is not a refutation of a current independent
      * positive endpoint proof. Unproved samples still break the gap chain. */

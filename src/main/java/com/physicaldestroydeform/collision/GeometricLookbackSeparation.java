@@ -48,7 +48,8 @@ public final class GeometricLookbackSeparation {
     public enum Reason {
         PROVED_LOOKBACK, NO_INSTANTS, NO_CURRENT_TICK_PRE, SHAPE_CHANGED_CURRENT_TICK, NONFINITE_GAP,
         NO_SEPARATION_IN_LOOKBACK, SEPARATION_NOT_AFTER_LAST_CREDIT, TICK_MISSING_IN_WINDOW,
-        CONTACT_BEGAN_PREVIOUS_TICK, CONTACT_TIME_AMBIGUOUS, NO_APPROACH_AFTER_SEPARATION, GEOMETRIC_CLOSING_TOO_LOW
+        CONTACT_BEGAN_PREVIOUS_TICK, CONTACT_TIME_AMBIGUOUS, NO_APPROACH_AFTER_SEPARATION, GEOMETRIC_CLOSING_TOO_LOW,
+        /** pleaseFix2 §47.2 */ PROVED_REARM, REARM_SINGLE_TICK_SEPARATION
     }
     /** One PRE instant of the same witness pair. {@code index} is the substep index. */
     public record Instant(long tick,int index,double withinTickSeconds,double gap,boolean shapeValid) {
@@ -118,6 +119,35 @@ public final class GeometricLookbackSeparation {
         if(!Double.isFinite(closing)||closing<=0)return new Proof(Status.REJECTED,Reason.NO_APPROACH_AFTER_SEPARATION,sep.tick(),sep.gap(),closestGap,closing,series.size());
         if(!(closing>=minClosing))return new Proof(Status.REJECTED,Reason.GEOMETRIC_CLOSING_TOO_LOW,sep.tick(),sep.gap(),closestGap,closing,series.size());
         return new Proof(Status.PROVED,Reason.PROVED_LOOKBACK,sep.tick(),sep.gap(),closestGap,closing,series.size());
+    }
+    /** pleaseFix2 (IDS 1.0.17 §47.2) re-arm certificate for a region that is spent or was only
+     * ever observed in contact. Everything {@link #evaluate} requires, PLUS the same two-sample
+     * certificate {@link DirectionalContactRegions#separated} demands for ARMED: the tick before
+     * the separation tick must be present and every valid instant from its start up to the
+     * separation instant must be separated ({@code gap > 1/32}). One jittering instant above
+     * 1/32 can therefore never re-arm a resting contact. */
+    public static Proof evaluateRearm(List<Instant> input,long recordTick,long lastCreditTick,double minClosing){
+        var base=evaluate(input,recordTick,lastCreditTick,minClosing);
+        if(!base.proved())return base;
+        long previous=base.separationTick()-1;
+        if(previous<recordTick-LOOKBACK_TICKS)
+            return new Proof(Status.REJECTED,Reason.REARM_SINGLE_TICK_SEPARATION,base.separationTick(),base.separationGap(),base.closestGap(),base.closing(),base.instants());
+        var all=new ArrayList<Instant>();
+        for(var x:input)if(x!=null&&x.tick()<=recordTick&&x.tick()>=recordTick-LOOKBACK_TICKS)all.add(x);
+        all.sort(Comparator.comparingLong(Instant::tick).thenComparingInt(Instant::index));
+        // the separation instant: the newest valid instant of the separation tick with gap > 1/32
+        int sep=-1;
+        for(int k=0;k<all.size();k++){var x=all.get(k);if(x.tick()==base.separationTick()&&x.shapeValid()&&x.gap()>SEPARATION)sep=k;}
+        boolean previousSeen=false;
+        for(int k=0;k<=sep;k++){
+            var x=all.get(k);
+            if(x.tick()<previous)continue;
+            if(!x.shapeValid()||!(x.gap()>SEPARATION))
+                return new Proof(Status.REJECTED,Reason.REARM_SINGLE_TICK_SEPARATION,base.separationTick(),base.separationGap(),base.closestGap(),base.closing(),base.instants());
+            if(x.tick()==previous)previousSeen=true;
+        }
+        if(sep<0||!previousSeen)return new Proof(Status.REJECTED,Reason.REARM_SINGLE_TICK_SEPARATION,base.separationTick(),base.separationGap(),base.closestGap(),base.closing(),base.instants());
+        return new Proof(Status.PROVED,Reason.PROVED_REARM,base.separationTick(),base.separationGap(),base.closestGap(),base.closing(),base.instants());
     }
     /** Smallest uniform closing speed the lookback can prove (diagnostic/doc value). */
     public static double theoreticalMinimumSpeed(int lookbackTicks){

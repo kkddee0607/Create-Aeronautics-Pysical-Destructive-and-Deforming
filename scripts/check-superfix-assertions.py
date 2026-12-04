@@ -104,5 +104,13 @@ for term in ('rootFix3.lookback(pair.dimension(),evidenceTick)','capArmedGap(','
 for term in ('adoptPartial(','partialReservedA'):
     if term not in surface:errors.append(f'missing pleaseFix surface wiring: {term}')
 if 'partialReserved[0]' not in regions:errors.append('pleaseFix partial frontier must be reserved, not redistributed')
+# pleaseFix2 / IDS 1.0.17 §47: conservative route merge and GLS two-tick re-arm.
+dregions=(root/'src/main/java/com/physicaldestroydeform/collision/DirectionalContactRegions.java').read_text(encoding='utf8')
+for term in ('Track merge(List<Track> candidates,long tick)','t.pendingTick>=0||!tracks.contains(t))return null','survivor.footprint=null'):
+    if term not in dregions:errors.append(f'missing pleaseFix2 merge rule: {term}')
+for term in ('evaluateRearm(','REARM_SINGLE_TICK_SEPARATION','PROVED_REARM'):
+    if term not in gls:errors.append(f'missing pleaseFix2 GLS re-arm rule: {term}')
+for term in ('history.merge(possible,now)','"ROUTE_MERGED_CONSERVATIVE"','"PLEASEFIX_ROUTE_MERGED"','rearmRecords(','"PLEASEFIX_GLS_REARM"','PleaseFixSettings.glsRearmActive()','PleaseFixSettings.routeMergeActive()'):
+    if term not in dcrt:errors.append(f'missing pleaseFix2 DCRT wiring: {term}')
 if errors:raise SystemExit('\n'.join(errors))
-print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC, rootFix-rogFix diagnostics, rootFix3-fix and pleaseFix (GLS, isolation, cap ARMED, partial components) wiring present')
+print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC, rootFix-rogFix diagnostics, rootFix3-fix, pleaseFix (GLS, isolation, cap ARMED, partial components) and pleaseFix2 (route merge, GLS re-arm) wiring present')

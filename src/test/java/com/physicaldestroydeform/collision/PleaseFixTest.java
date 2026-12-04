@@ -202,6 +202,111 @@ final class PleaseFixTest {
         assertEquals(grant.issuedQ(),grant.accounted(),1e-5);
     }
 
+    // ---------------- pleaseFix2 §47.2 GLS re-arm certificate ----------------
+    @Test void rearmNeedsTwoConsecutiveSeparatedTicksBeforeContact(){
+        // far apart at 96 and 97, contact in 100: a real new approach from a separated state
+        var fast=List.of(new Instant(96,0,0,.60,true),new Instant(97,0,0,.45,true),new Instant(98,0,0,.30,true),
+                new Instant(99,0,0,.15,true),new Instant(100,0,0,-.01,true));
+        var p=GeometricLookbackSeparation.evaluateRearm(fast,100,-1,MIN);
+        assertEquals(Status.PROVED,p.status(),p.brief());assertEquals(Reason.PROVED_REARM,p.reason());
+        assertEquals(99,p.separationTick());
+    }
+    @Test void rearmRefusesASingleSeparatedTick(){
+        // only tick 99 is above 1/32: ordinary GLS proves, the re-arm certificate does not
+        var once=List.of(new Instant(96,0,0,0,true),new Instant(97,0,0,.01,true),new Instant(98,0,0,.02,true),
+                new Instant(99,0,0,.04,true),new Instant(100,0,0,-.01,true));
+        assertTrue(GeometricLookbackSeparation.evaluate(once,100,-1,MIN).proved());
+        var p=GeometricLookbackSeparation.evaluateRearm(once,100,-1,MIN);
+        assertEquals(Reason.REARM_SINGLE_TICK_SEPARATION,p.reason(),p.brief());assertFalse(p.proved());
+    }
+    @Test void rearmRefusesASubstepThatTouchedBeforeTheSeparationInstant(){
+        // tick 98 separated, but tick 99 touched in its first substep before separating again
+        var jitter=List.of(new Instant(97,0,0,.10,true),new Instant(98,0,0,.10,true),
+                new Instant(99,0,0,.01,true),new Instant(99,1,.025,.09,true),new Instant(100,0,0,-.01,true));
+        var p=GeometricLookbackSeparation.evaluateRearm(jitter,100,-1,MIN);
+        assertEquals(Reason.REARM_SINGLE_TICK_SEPARATION,p.reason(),p.brief());
+    }
+    @Test void rearmKeepsEveryOrdinaryGlsRule(){
+        var fast=List.of(new Instant(96,0,0,.60,true),new Instant(97,0,0,.45,true),new Instant(98,0,0,.30,true),
+                new Instant(99,0,0,.15,true),new Instant(100,0,0,-.01,true));
+        // one separation pays once: a credit at/after the separation refuses the re-arm
+        assertEquals(Reason.SEPARATION_NOT_AFTER_LAST_CREDIT,GeometricLookbackSeparation.evaluateRearm(fast,100,99,MIN).reason());
+        // missing tick = UNKNOWN, never separation
+        var gap=new ArrayList<>(fast);gap.remove(3);
+        assertEquals(Status.UNKNOWN,GeometricLookbackSeparation.evaluateRearm(gap,100,-1,MIN).status());
+        // resting contact never re-arms
+        var resting=List.of(new Instant(96,0,0,0,true),new Instant(97,0,0,0,true),new Instant(98,0,0,0,true),
+                new Instant(99,0,0,0,true),new Instant(100,0,0,-.01,true));
+        assertEquals(Reason.NO_SEPARATION_IN_LOOKBACK,GeometricLookbackSeparation.evaluateRearm(resting,100,-1,MIN).reason());
+        // the tick before the separation must lie inside the window
+        var edge=List.of(new Instant(96,0,0,.40,true),new Instant(97,0,0,0,true),new Instant(98,0,0,0,true),
+                new Instant(99,0,0,0,true),new Instant(100,0,0,-.01,true));
+        assertFalse(GeometricLookbackSeparation.evaluateRearm(edge,100,-1,MIN).proved());
+    }
+
+    // ---------------- pleaseFix2 §47.1 conservative route merge ----------------
+    private static final DirectionalContactRegions.Direction UPDOWN=new DirectionalContactRegions.Direction(new Vec(0,1,0),new Vec(0,-1,0));
+    @Test void mergeKeepsTheMostRecentRegionWithTheMostConservativeLatch(){
+        var h=new DirectionalContactRegions();
+        var ghost=h.newTrack(UPDOWN,60,false);h.reserve(ghost);h.finish(ghost,60,true);   // spent at 60
+        var live=h.newTrack(UPDOWN,230,false);h.separated(live,231);h.separated(live,232); // ARMED, seen later
+        assertEquals(DirectionalContactRegions.Phase.ARMED,live.phase);
+        var survivor=h.merge(List.of(ghost,live),2000);
+        assertSame(live,survivor,"the most recently seen region survives");
+        assertEquals(1,h.tracks().size());assertFalse(h.alive(ghost));
+        assertTrue(survivor.consumed,"a consumed latch is never dropped by a merge");
+        assertEquals(60,survivor.lastCredit);
+        assertEquals(DirectionalContactRegions.Phase.ACTIVE_SPENT,survivor.phase,"a merge never keeps ARMED unless all were ARMED");
+        assertFalse(h.eligible(survivor,true,false),"a merge never creates authority");
+        assertNull(survivor.footprint);
+    }
+    @Test void mergeOfArmedRegionsStaysArmedAndKeepsTheLatestCredit(){
+        var h=new DirectionalContactRegions();
+        var a=h.newTrack(UPDOWN,10,false);h.reserve(a);h.finish(a,10,true);h.separated(a,11);h.separated(a,12);
+        var b=h.newTrack(UPDOWN,20,false);h.separated(b,21);h.separated(b,22);
+        var survivor=h.merge(List.of(a,b),30);
+        assertSame(b,survivor);assertEquals(DirectionalContactRegions.Phase.ARMED,survivor.phase);
+        assertTrue(survivor.consumed);assertEquals(10,survivor.lastCredit);
+    }
+    @Test void selectRoutesAnOverlappingRecordIntoOneMergedRegionInsteadOfWithholdingItForever(){
+        var history=new ArrayList<CollisionFrame.Snapshot>();
+        for(long t=96;t<=100;t++)history.add(pre(t,.005));
+        var low=new NativeCollisionTelemetry.Contact(7,-1,1,0,1,0,0,-1,0,.5,65,.5,.5,65,.5,DIM,100,
+                new NativeCollisionTelemetry.OwnerFrame(ID,lowered(0)),null,false);
+        var n=NativeEffectDirection.verify(PAIR,List.of(low),history);
+        assertEquals(2,n.owners().size(),n.reason());
+        var d=new DirectionalContactRegions.Direction(n.forOwner(PAIR.a().stableKey()).inward(),n.forOwner(PAIR.b().stableKey()).inward());
+        for(boolean merge:new boolean[]{false,true}){
+            PleaseFixSettings.override(new PleaseFixSettings(true,true,true,true,merge,true));
+            var h=new DirectionalContactRegions();
+            var ghost=h.newTrack(d,20,false);h.reserve(ghost);h.finish(ghost,20,true);
+            var live=h.newTrack(d,60,false);
+            // both footprints are unknown, so the record may belong to either region (the in-game deadlock)
+            var batch=DcrtContactBatch.select(null,PAIR,List.of(low),history,100,100,true,false,GameImpactCredit.Settings.provisional(),h,x->{});
+            if(!merge){
+                assertEquals(2,h.tracks().size());
+                assertTrue(batch.verdicts().containsKey("ROUTE_AMBIGUOUS_MULTIPLE_PRIOR_REGIONS"),batch.verdictSummary());
+                continue;
+            }
+            assertEquals(1,h.tracks().size(),batch.verdictSummary());
+            assertSame(live,h.tracks().getFirst());
+            assertTrue(batch.verdicts().containsKey("ROUTE_MERGED_CONSERVATIVE"),batch.verdictSummary());
+            assertFalse(batch.verdicts().containsKey("ROUTE_AMBIGUOUS_MULTIPLE_PRIOR_REGIONS"),batch.verdictSummary());
+            assertEquals(100,live.lastSeen,"the record is routed to the surviving region in the same tick");
+            assertTrue(live.consumed);assertEquals(20,live.lastCredit);
+            assertFalse(batch.authorized(),"a low-F resting record never pays, merged or not");
+        }
+    }
+    @Test void mergeNeverTouchesAPendingReservationOrAForeignTrack(){
+        var h=new DirectionalContactRegions();
+        var a=h.newTrack(UPDOWN,10,false);var b=h.newTrack(UPDOWN,11,false);
+        h.reserve(b);
+        assertNull(h.merge(List.of(a,b),12));assertEquals(2,h.tracks().size());
+        var other=new DirectionalContactRegions().newTrack(UPDOWN,10,false);
+        assertNull(h.merge(List.of(a,other),12),"a track of another history is never merged");
+        assertNull(h.merge(List.of(a),12));
+    }
+
     // ---------------- §46.5 EXPERIMENTAL counterparts of the LEGACY all-or-nothing contracts ----------------
     // The LEGACY methods (OriginFix/DuperFix/FinalFix/SuperFix surface tests) stay unchanged and run in the
     // LEGACY `test` JVM. In EXPERIMENTAL an interrupted component publishes ONLY pairs that the strict
@@ -303,15 +408,20 @@ final class PleaseFixTest {
     @Test void everyPleaseFixPathIsActualOnlyInExperimental(){
         assertTrue(PleaseFixSettings.glsActive());assertTrue(PleaseFixSettings.regionIsolationActive());
         assertTrue(PleaseFixSettings.capArmedRetentionActive());assertTrue(PleaseFixSettings.partialComponentsActive());
+        assertTrue(PleaseFixSettings.routeMergeActive());assertTrue(PleaseFixSettings.glsRearmActive());
         StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));
         assertFalse(PleaseFixSettings.glsActive());assertFalse(PleaseFixSettings.regionIsolationActive());
         assertFalse(PleaseFixSettings.capArmedRetentionActive());assertFalse(PleaseFixSettings.partialComponentsActive());
+        assertFalse(PleaseFixSettings.routeMergeActive());assertFalse(PleaseFixSettings.glsRearmActive());
         // LEGACY keeps the historical discard of an incomplete component.
         var legacy=SuperFixBilateralSurfaceTest.surface(false,true,true,0);
         assertTrue(legacy.matches().isEmpty());assertEquals(0,legacy.partialReservedA());
         StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));
         PleaseFixSettings.override(PleaseFixSettings.disabled());
         assertFalse(PleaseFixSettings.glsActive());
+        // the re-arm uses the lookback itself: it is never active without gls
+        PleaseFixSettings.override(new PleaseFixSettings(false,true,true,true,true,true));
+        assertFalse(PleaseFixSettings.glsRearmActive());assertTrue(PleaseFixSettings.routeMergeActive());
         assertTrue(PleaseFixSettings.summary().contains(PleaseFixSettings.REVISION));
     }
     @Test void glsWindowRetainsTheLookbackAndThePendingTtl(){

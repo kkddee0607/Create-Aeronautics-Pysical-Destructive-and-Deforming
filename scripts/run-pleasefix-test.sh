@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PDD 0.6.1-pleaseFix test launcher (IDS 1.0.16 §46).
+# PDD 0.6.1-pleaseFix2 test launcher (IDS 1.0.16 §46, IDS 1.0.17 §47).
 #
 #   scripts/run-pleasefix-test.sh verify                     Gradle clean test + build (JUnit summary, JAR check)
 #   scripts/run-pleasefix-test.sh args    [opts]             print the JVM arguments (paste into a client launcher)
@@ -7,7 +7,7 @@
 #   scripts/run-pleasefix-test.sh server  <serverDir> [opts] install + start a NeoForge 21.1.228 dedicated server
 #   scripts/run-pleasefix-test.sh summary <latest.log>       count the pleaseFix evidence lines in a log
 #
-# opts: --rollback=gls,regionIsolation,capArmedRetention,partialComponents   (turn single features off)
+# opts: --rollback=gls,regionIsolation,capArmedRetention,partialComponents,routeMerge,glsRearm   (turn single features off)
 #       --legacy      LEGACY mode (all pleaseFix paths inactive; historical comparison)
 #       --no-install  (server) do not touch the mods folder
 #
@@ -15,12 +15,12 @@
 # Use a backup world. Sable 2.0.6, Create 6.0.10 and Aeronautics 1.3.2 must already be installed.
 set -euo pipefail
 
-RELEASE=0.6.1-pleaseFix
+RELEASE=0.6.1-pleaseFix2
 NEOFORGE=21.1.228
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 JAR="$ROOT/build/libs/physical-destroy-deform-$RELEASE.jar"
 ARGS_FILE="$ROOT/scripts/pleasefix-jvm-args.txt"
-FEATURES="gls regionIsolation capArmedRetention partialComponents"
+FEATURES="gls regionIsolation capArmedRetention partialComponents routeMerge glsRearm"
 
 die(){ echo "[pleasefix] ERROR: $*" >&2; exit 1; }
 
@@ -91,6 +91,11 @@ summary(){
   printf '  %-34s %s\n' "PLEASEFIX_CAP_ARMED_RETAINED" "$(count PLEASEFIX_CAP_ARMED_RETAINED "$log")"
   printf '  %-34s %s\n' "PLEASEFIX_PARTIAL_COMPONENT"  "$(count PLEASEFIX_PARTIAL_COMPONENT "$log")"
   printf '  %-34s %s\n' "COMPONENT_DISCARDED"          "$(count COMPONENT_DISCARDED "$log")"
+  printf '  %-34s %s\n' "PLEASEFIX_ROUTE_MERGED"       "$(count PLEASEFIX_ROUTE_MERGED "$log")"
+  printf '  %-34s %s\n' "PLEASEFIX_GLS_REARM (proved)" "$(grep -F -- PLEASEFIX_GLS_REARM "$log" 2>/dev/null | grep -vcF PLEASEFIX_GLS_REARM_REJECTED || true)"
+  printf '  %-34s %s\n' "PLEASEFIX_GLS_REARM_REJECTED" "$(count PLEASEFIX_GLS_REARM_REJECTED "$log")"
+  printf '  %-34s %s\n' "CANDIDATE_GLS_REARM_PROVED"   "$(count CANDIDATE_GLS_REARM_PROVED "$log")"
+  printf '  %-34s %s\n' "ROUTE_AMBIGUOUS (should drop)" "$(count ROUTE_AMBIGUOUS "$log")"
   printf '  %-34s %s\n' "[PDD-ROOTFIX3-ACTUAL]"        "$(count '[PDD-ROOTFIX3-ACTUAL]' "$log")"
   printf '  %-34s %s\n' "  ... actualCredit=true"      "$(grep -F -- '[PDD-ROOTFIX3-ACTUAL]' "$log" 2>/dev/null | grep -cF 'actualCredit=true' || true)"
   echo "--- GLS refusal reasons (|GLS_<reason>)"

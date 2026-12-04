@@ -10,3 +10,5 @@
 -Dpdd.pleasefix.regionIsolation=true
 -Dpdd.pleasefix.capArmedRetention=true
 -Dpdd.pleasefix.partialComponents=true
+-Dpdd.pleasefix.routeMerge=true
+-Dpdd.pleasefix.glsRearm=true

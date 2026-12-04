@@ -3,7 +3,7 @@
 from pathlib import Path
 import re,sys
 root=Path(__file__).resolve().parents[1]
-release='0.6.1-pleaseFix'
+release='0.6.1-pleaseFix2'
 errors=[]
 def source(name):return (root/name).read_text(encoding='utf8')
 mod=source('src/main/resources/META-INF/neoforge.mods.toml')
@@ -47,7 +47,7 @@ for path in (root/'src/main/java').rglob('*.java'):
     for symbol in ('RootFix3Mode.SHADOW','PreviewDamageLedger','PreviewCheckpoint','ImpactBudgetLedger','Thresholds.provisional(','virtualFq(','legacyCandidateDiscovery','probeWorldR4('):
         if symbol in text: errors.append(str(path.relative_to(root))+': retired runtime reference '+symbol)
 count=sum(len(re.findall(r'@Test\b',p.read_text(encoding='utf8'))) for p in files)
-EXPECTED_TESTS=1126  # update deliberately with every added/removed @Test (rootFix2: 929+17, rootFix-rogFix: +14, rootFix3: +49, rootFix3-fix: +29, stabilizerFix: +55, solomonSolve2: 1100, pleaseFix: +26 PleaseFixTest)
+EXPECTED_TESTS=1134  # update deliberately with every added/removed @Test (rootFix2: 929+17, rootFix-rogFix: +14, rootFix3: +49, rootFix3-fix: +29, stabilizerFix: +55, solomonSolve2: 1100, pleaseFix: +26 PleaseFixTest, pleaseFix2: +8 PleaseFixTest)
 if count != EXPECTED_TESTS: errors.append(f'JUnit method inventory changed unexpectedly: {count} vs expected {EXPECTED_TESTS}')
 if errors:
     print('PDD static contract FAIL:',*errors,sep='\n - ',file=sys.stderr)

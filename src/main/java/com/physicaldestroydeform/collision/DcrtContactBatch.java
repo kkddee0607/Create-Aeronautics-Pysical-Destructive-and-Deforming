@@ -261,7 +261,8 @@ final class DcrtContactBatch {
             var normal=NativeEffectDirection.verify(pair,group,pre);
             if(normal.owners().size()!=2)return incomplete(history,now,records,"GROUP_NORMAL_UNVERIFIED");
             var direction=new DirectionalContactRegions.Direction(normal.forOwner(pair.a().stableKey()).inward(),normal.forOwner(pair.b().stableKey()).inward());
-            var prior=previous.stream().filter(t->history.directionMatches(t,direction)).toList();
+            // pleaseFix2 §47.1: a region merged away earlier in this batch is no longer a candidate.
+            var prior=new ArrayList<>(previous.stream().filter(t->history.alive(t)&&history.directionMatches(t,direction)).toList());
             var matched=new LinkedHashMap<DirectionalContactRegions.Track,Route>();
             var fresh=new Route(null,prior);
             for(int i:indices){
@@ -279,6 +280,30 @@ final class DcrtContactBatch {
                 if(spatialWork.exhausted())return incomplete(history,now,records,"ROUTING_WORK_EXHAUSTED");
                 if(possible.size()>1){
                     if(routeWhy!=null)noteRouteAmbiguity(pair,possible,routeWhy,records.get(i),direction);
+                    // pleaseFix2 §47.1: merge the indistinguishable regions conservatively (never adds
+                    // authority) instead of withholding this spot for good. Not across clusters.
+                    DirectionalContactRegions.Track survivor=null;
+                    if(PleaseFixSettings.routeMergeActive()&&possible.stream().noneMatch(used::containsKey)){
+                        var before=diag?describeTracks(possible):null;
+                        survivor=history.merge(possible,now);
+                        if(survivor!=null){
+                            verdict.accept("ROUTE_MERGED_CONSERVATIVE");
+                            if(RogTrace.evidenceSlot(Stage.R05,"PLEASEFIX_ROUTE_MERGED"))RogTrace.detail(Stage.R05,"PLEASEFIX_ROUTE_MERGED",
+                                    "pair={} merged={} survivor={} phaseAfter={} consumedAfter={} lastCreditAfter={} recordTick={} authority=NONE_CONSERVATIVE_LATCH",
+                                    pair,before,survivor.id,survivor.phase,survivor.consumed,survivor.lastCredit,records.get(i).serverTick());
+                            Route into=matched.get(survivor);
+                            for(var t:possible){
+                                if(t==survivor)continue;
+                                var moved=matched.remove(t);
+                                if(moved==null)continue;
+                                if(into==null){moved.track=survivor;matched.put(survivor,moved);into=moved;}
+                                else{into.records.addAll(moved.records);into.samples.addAll(moved.samples);}
+                            }
+                            prior.removeIf(t->!history.alive(t));
+                            matched.computeIfAbsent(survivor,t->new Route(t,List.of())).add(records.get(i),sample);
+                            continue;
+                        }
+                    }
                     anyUnknown=true;verdict.accept("ROUTE_AMBIGUOUS_MULTIPLE_PRIOR_REGIONS");
                     // pleaseFix §46.3: only this record is unroutable. Withhold the candidate
                     // regions for this tick and break their gap chain; keep their phase.
@@ -333,12 +358,13 @@ final class DcrtContactBatch {
         // Audit once per direction, not once per provisional component. All
         // restricted views and separation probes share this charged cache.
         int auditCount=0;
-        for(var cluster:clusters)if(needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,gls))auditCount++;
+        final boolean rearm=gls&&PleaseFixSettings.glsRearmActive();
+        for(var cluster:clusters)if(needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,gls,rearm))auditCount++;
         int budget=SableContactRegions.RUNTIME_MAX_UNIQUE_CELLS_PER_SIDE/Math.max(1,auditCount);
         var accepted=new ArrayList<Part>();var admitted=new HashSet<Contact>();boolean restingOnly=true;
         for(var cluster:clusters){
             var routes=cluster.routes;
-            boolean audit=needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,gls);
+            boolean audit=needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,gls,rearm);
             SableContactRegions.Prepared prepared=null;TargetDirections auditDirections=null;
             var auditRecords=new ArrayList<Contact>();
             if(audit){
@@ -429,7 +455,13 @@ final class DcrtContactBatch {
                 List<Contact> lookbackCandidates=List.of();
                 if(!velocityCandidate&&gls&&!r.withhold&&prepared!=null&&eligibleTrack)
                     lookbackCandidates=r.records.stream().filter(c->!eligibleApproach.contains(c)&&settings.candidate(c.rawImpactScalar())>=1).toList();
-                boolean candidate=!r.withhold&&prepared!=null&&eligibleTrack&&(velocityCandidate||!lookbackCandidates.isEmpty());
+                // pleaseFix2 §47.2: a region that is not eligible (spent or only observed in contact)
+                // may be re-armed ONLY by a two-tick GLS separation of a velocity-approaching,
+                // impact-size record's own witness pair after the region's last credit.
+                List<Contact> rearmCandidates=List.of();
+                if(!eligibleTrack&&rearm&&!fullPairArmed&&!r.withhold&&prepared!=null&&track.pendingTick<0&&lookback!=null&&!lookback.isEmpty())
+                    rearmCandidates=approaching.stream().filter(c->settings.candidate(c.rawImpactScalar())>=1).toList();
+                boolean candidate=!r.withhold&&prepared!=null&&(eligibleTrack&&(velocityCandidate||!lookbackCandidates.isEmpty())||!rearmCandidates.isEmpty());
                 if(!candidate){
                     boolean impactF=r.records.stream().anyMatch(c->settings.candidate(c.rawImpactScalar())>=1);
                     verdict.accept(regionVerdict(r.withhold,prepared!=null,eligibleTrack,track,!approaching.isEmpty(),impactF));
@@ -441,13 +473,14 @@ final class DcrtContactBatch {
                 if(candidate){
                     restingOnly=false;
                     var proofRecords=velocityCandidate?approaching:lookbackCandidates;
-                    var proof=fullPairArmed&&velocityCandidate?new GapProof(approaching,false)
+                    var proof=!eligibleTrack?rearmRecords(pair,rearmCandidates,pre,proofs,prepared,lookback,track.lastCredit,track.id)
+                            :fullPairArmed&&velocityCandidate?new GapProof(approaching,false)
                             :continuous!=null?provedContinuousRecords(pair,proofRecords,pre,proofs,prepared,continuous,reentry,track.id,lookback,track.lastCredit)
                             :provedRecords(pair,proofRecords,pre,proofs,prepared,reentry,track.id,lookback,track.lastCredit);
                     proved=proof.records;retryable=proof.retryable;
                     boolean provedBelowQ=!proved.isEmpty()&&settings.candidate(peakOf(proved))<1;
                     if(settings.candidate(peakOf(proved))<1)proved=List.of();
-                    verdict.accept(!proved.isEmpty()?(fullPairArmed?"CANDIDATE_FULL_PAIR_ARMED":"CANDIDATE_PROVED")
+                    verdict.accept(!proved.isEmpty()?(fullPairArmed?"CANDIDATE_FULL_PAIR_ARMED":!eligibleTrack?"CANDIDATE_GLS_REARM_PROVED":"CANDIDATE_PROVED")
                             :provedBelowQ?"CANDIDATE_PROVED_BELOW_Q":"CANDIDATE_PRE_GAP_UNPROVED"+(retryable?"_RETRYABLE":""));
                     if(!proved.isEmpty()){
                         eligible.addAll(proved);tracks.add(track);
@@ -568,14 +601,24 @@ final class DcrtContactBatch {
             return new CoverageKey(c.pollId(),c.runtimeStamp(),c.idA(),c.idB(),c.frameA(),c.frameB(),c.rawImpactScalar());
         }
     }
-    private static boolean needsAudit(Cluster cluster,DirectionalContactRegions history,Set<Contact> approaching,Settings settings,boolean fullPairArmed,long now,boolean gls){
+    private static boolean needsAudit(Cluster cluster,DirectionalContactRegions history,Set<Contact> approaching,Settings settings,boolean fullPairArmed,long now,boolean gls,boolean rearm){
         for(var r:cluster.routes){
             if(r.track==null)return true; // first observation, including support
+            if(r.track.ambiguousTick==now)continue;
+            boolean eligible=history.eligible(r.track,true,fullPairArmed);
             // pleaseFix GLS: an eligible region with impact-size F may prove a geometric
             // approach that the linear velocity gate missed (rotation, slow approach).
-            if(r.track.ambiguousTick!=now&&history.eligible(r.track,true,fullPairArmed)&&r.records.stream().anyMatch(c->(gls||approaching.contains(c))&&settings.candidate(c.rawImpactScalar())>=1))return true;
+            if(eligible&&r.records.stream().anyMatch(c->(gls||approaching.contains(c))&&settings.candidate(c.rawImpactScalar())>=1))return true;
+            // pleaseFix2 §47.2: a spent/observed region is audited only for a velocity-approaching
+            // impact-size record (a resting heavy contact is never audited for re-arm every tick).
+            if(!eligible&&rearm&&!fullPairArmed&&r.track.pendingTick<0&&r.records.stream().anyMatch(c->approaching.contains(c)&&settings.candidate(c.rawImpactScalar())>=1))return true;
         }
         return false;
+    }
+    private static String describeTracks(List<DirectionalContactRegions.Track> ts){
+        var j=new StringJoiner(",","[","]");
+        for(var t:ts)j.add("{region="+t.id+" phase="+t.phase+" consumed="+t.consumed+" lastSeen="+t.lastSeen+" lastCredit="+t.lastCredit+"}");
+        return j.toString();
     }
     private static DcrtSpatialFootprint.Surface surface(Pair pair,List<Contact> records,OwnerResolver.NativeAuditBatch batch,DcrtSpatialFootprint.Work work){
         var a=new LinkedHashSet<DcrtSpatialFootprint.Face>();var b=new LinkedHashSet<DcrtSpatialFootprint.Face>();
@@ -681,11 +724,11 @@ final class DcrtContactBatch {
                 boolean approachingNow=NativeApproachEvidence.regionApproach(closing);
                 RogTrace.reject("PRE_GAP",status+":"+detail.cause()+(approachingNow?":APPROACHING":""));
                 if(RogTrace.evidenceSlot(Stage.R05,"PRE_GAP_DETAIL"))RogTrace.detail(Stage.R05,"PRE_GAP_DETAIL",
-                        "region={} status={} cause={} minA={} maxB={} gap={} requiredGap>{} gapBucket={} witnessesA={} witnessesB={} closing={} closingThreshold={} F={} recordTick={} preEpoch={} preTick={} sameCapture={} priorRegionalGap={} capSaturated={} authority=NONE",
+                        "region={} status={} cause={} minA={} maxB={} gap={} requiredGap>{} gapBucket={} witnessesA={} witnessesB={} closing={} closingThreshold={} F={} recordTick={} preEpoch={} preTick={} sameCapture={} priorRegionalGap={} capSaturated={} gls={} authority=NONE",
                         region,status,detail.cause(),detail.minA(),detail.maxB(),detail.gap(),RealFixBoundsEvidence.APPROACH_DELTA,gapBucket(detail.gap()),
                         detail.witnessesA(),detail.witnessesB(),closing,NativeApproachEvidence.minClosingSpeed(),record.rawImpactScalar(),record.serverTick(),
                         first.epoch(),first.serverTick(),!record.runtimeStamp().known()||record.runtimeStamp().sameCapture(first.runtimeStamp()),
-                        reentry.contains(record),record.capSaturated());
+                        reentry.contains(record),record.capSaturated(),detail.lookback()==null?"NOT_RUN":detail.lookback().brief());
             }catch(RuntimeException diagnosticOnly){RogTrace.reject("DIAGNOSTIC_FAULT","PRE_GAP_DETAIL");}
             // Invalid capture/pose affects temporal completeness, not just the
             // material identity of one record. Fail the whole region closed.
@@ -699,6 +742,52 @@ final class DcrtContactBatch {
             if(counts!=null){counts.merge(status,1,Integer::sum);RogTrace.countOnly(Stage.R05,"DCRT_WITNESS_"+status.name());}
         }
         if(counts!=null&&RogTrace.evidenceSlot(Stage.R05,"DCRT_WITNESS_PROOF"))RogTrace.detail(Stage.R05,"DCRT_WITNESS_PROOF","records={} eligible={} outcomes={}",records.size(),accepted.size(),counts);
+        return new GapProof(List.copyOf(accepted),retryable);
+    }
+    /** pleaseFix2 (IDS 1.0.17 §47.2): re-arm proof for a region that is not eligible. The same
+     * capture, normal, PRE pose and witness prechecks as {@link #provedRecords} (via preGap, whose
+     * single-instant gap is deliberately NOT accepted here), the existing 0.15 linear approach, and
+     * a two-tick GLS separation of the record's own witness pair strictly after the region's last
+     * credit. Invalid capture/pose fails the whole region closed, as in provedRecords. */
+    private static GapProof rearmRecords(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
+                                         Map<NormalKey,NativeEffectDirection.Result> normals,SableContactRegions.Prepared prepared,
+                                         List<CollisionFrame.Snapshot> lookback,long lastCredit,long region){
+        final boolean diag=RogTrace.rejectEnabled();
+        if(records.isEmpty()||lookback==null||lookback.isEmpty())return new GapProof(List.of(),false);
+        if(prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NONE
+                &&prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NO_VERIFIED_REGION){
+            if(diag)RogTrace.reject("GLS_REARM","AUDIT_UNPROVED:"+prepared.direct.trace().failure());
+            return new GapProof(List.of(),true);
+        }
+        var first=NativeApproachEvidence.earliest(pair,pre,records.getFirst().serverTick());
+        if(first==null){if(diag)RogTrace.reject("GLS_REARM","PRE_FRAME_MISSING");return new GapProof(List.of(),false);}
+        var accepted=new ArrayList<Contact>();boolean retryable=false;
+        for(var record:records){
+            var normal=normals.get(NormalKey.of(record));
+            var detail=preGap(pair,record,first,normal,prepared.auditBatch(),false);
+            var status=detail.status();
+            if(status==GapStatus.INVALID_CAPTURE||status==GapStatus.INVALID_POSE||status==GapStatus.AUDIT_BUDGET_EXHAUSTED){
+                if(diag)RogTrace.reject("GLS_REARM",status+":"+detail.cause());
+                return new GapProof(List.of(),status==GapStatus.AUDIT_BUDGET_EXHAUSTED);
+            }
+            if(status==GapStatus.AMBIGUOUS_TARGET){retryable=true;if(diag)RogTrace.reject("GLS_REARM","AMBIGUOUS_TARGET:"+detail.cause());continue;}
+            if(!NativeApproachEvidence.regionApproach(NativeApproachEvidence.earliestClosing(pair,pre,normal,record.serverTick()))){
+                if(diag)RogTrace.reject("GLS_REARM","NOT_APPROACHING");continue;}
+            int sa=SableConsumerTargets.sourceSide(pair.a().stableKey(),record,pair.dimension());
+            int sb=SableConsumerTargets.sourceSide(pair.b().stableKey(),record,pair.dimension());
+            List<Witness> a,b;
+            try{a=witnesses(pair.a().stableKey(),record,sa==1,prepared.auditBatch());b=witnesses(pair.b().stableKey(),record,sb==1,prepared.auditBatch());}
+            catch(RuntimeException invalid){if(diag)RogTrace.reject("GLS_REARM","WITNESS_EXCEPTION");continue;}
+            if(a==null||b==null||a.isEmpty()||b.isEmpty()){if(diag)RogTrace.reject("GLS_REARM","NO_WITNESS");continue;}
+            var gls=lookbackProof(pair,record,normal,a,b,lookback,lastCredit,true);
+            if(diag)RogTrace.reject("GLS_REARM",gls.status()+":"+gls.reason());
+            if(gls.proved()){
+                accepted.add(record);
+                if(RogTrace.evidenceSlot(Stage.R05,"PLEASEFIX_GLS_REARM"))RogTrace.detail(Stage.R05,"PLEASEFIX_GLS_REARM",
+                        "pair={} region={} lastCredit={} {} F={} authority=GEOMETRIC_LOOKBACK_REARM",pair,region,lastCredit,gls.brief(),record.rawImpactScalar());
+            }else if(RogTrace.periodic(Stage.R05,"PLEASEFIX_GLS_REARM_REJECTED"))RogTrace.detail(Stage.R05,"PLEASEFIX_GLS_REARM_REJECTED",
+                    "pair={} region={} lastCredit={} {} F={} authority=NONE",pair,region,lastCredit,gls.brief(),record.rawImpactScalar());
+        }
         return new GapProof(List.copyOf(accepted),retryable);
     }
     /** rootFix-rogFix: the PRE gap decision plus the measured values behind it. */
@@ -803,6 +892,10 @@ final class DcrtContactBatch {
      * which truncates older history and makes a current-tick instant UNKNOWN. */
     static GeometricLookbackSeparation.Proof lookbackProof(Pair pair,Contact record,NativeEffectDirection.Result normal,
                                                            List<Witness> a,List<Witness> b,List<CollisionFrame.Snapshot> lookback,long lastCredit){
+        return lookbackProof(pair,record,normal,a,b,lookback,lastCredit,false);
+    }
+    static GeometricLookbackSeparation.Proof lookbackProof(Pair pair,Contact record,NativeEffectDirection.Result normal,
+                                                           List<Witness> a,List<Witness> b,List<CollisionFrame.Snapshot> lookback,long lastCredit,boolean rearm){
         int sa=SableConsumerTargets.sourceSide(pair.a().stableKey(),record,pair.dimension());
         int sb=SableConsumerTargets.sourceSide(pair.b().stableKey(),record,pair.dimension());
         Vec inward=normal==null||normal.owners().size()!=2?null:normal.forOwner(pair.a().stableKey()).inward();
@@ -825,7 +918,8 @@ final class DcrtContactBatch {
             boolean valid=shapeUnchanged(pair.dimension(),a,b,snap.shapeRevision())&&candidateSectionsUnchanged(record,snap.shapeRevision());
             instants.add(new GeometricLookbackSeparation.Instant(snap.serverTick(),clock.index(),clock.withinTickSeconds(),gap,valid));
         }
-        return GeometricLookbackSeparation.evaluate(instants,record.serverTick(),lastCredit,NativeApproachEvidence.minClosingSpeed());
+        return rearm?GeometricLookbackSeparation.evaluateRearm(instants,record.serverTick(),lastCredit,NativeApproachEvidence.minClosingSpeed())
+                :GeometricLookbackSeparation.evaluate(instants,record.serverTick(),lastCredit,NativeApproachEvidence.minClosingSpeed());
     }
     /** rootFix3: read-only, same-witness temporal geometry. All collision boxes
      * are audited ONCE from the live owner and transformed against each PRE pose.
