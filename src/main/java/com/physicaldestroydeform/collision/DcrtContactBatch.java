@@ -195,6 +195,32 @@ final class DcrtContactBatch {
                                    RootFix3Evaluator.Report continuous){
         return select(server,pair,input,pre,tick,now,pairEvidenceUsable,fullPairArmed,settings,history,requestLocalGap,continuous,null);
     }
+    /** pleaseFix3 (IDS 1.0.18 §48.2): positive evidence that a Native record of this Pair can have
+     * been omitted by the poll cap. {@code cappedTick} answers whether the Native poll of the
+     * dimension was saturated in a native tick; {@code pairLastRecordTick} is the last native tick
+     * in which this Pair had any record before the current one. Omission of a contact that began
+     * in tick {@code t} is possible only when every tick from {@code t} up to the record's tick was
+     * saturated and the Pair had no record since {@code t}. Absence alone never proves anything. */
+    record CapOmission(java.util.function.LongPredicate cappedTick,long pairLastRecordTick){
+        static final CapOmission NONE=new CapOmission(t->false,Long.MAX_VALUE);
+        boolean omitted(long firstContactTick,long recordTick){
+            if(firstContactTick>=recordTick||recordTick-firstContactTick>GeometricLookbackSeparation.LOOKBACK_TICKS)return false;
+            if(pairLastRecordTick>=firstContactTick)return false;
+            for(long t=firstContactTick;t<recordTick;t++)if(!cappedTick.test(t))return false;
+            return true;
+        }
+    }
+    /** Server thread only; set for the duration of one {@link #select} call. */
+    private static CapOmission capOmission=CapOmission.NONE;
+    static DcrtContactBatch select(MinecraftServer server,Pair pair,List<Contact> input,List<CollisionFrame.Snapshot> pre,
+                                   long tick,long now,boolean pairEvidenceUsable,boolean fullPairArmed,Settings settings,
+                                   DirectionalContactRegions history,Consumer<DirectionalContactRegions.Track> requestLocalGap,
+                                   RootFix3Evaluator.Report continuous,List<CollisionFrame.Snapshot> lookback,CapOmission omission){
+        var previous=capOmission;
+        capOmission=omission==null?CapOmission.NONE:omission;
+        try{return select(server,pair,input,pre,tick,now,pairEvidenceUsable,fullPairArmed,settings,history,requestLocalGap,continuous,lookback);}
+        finally{capOmission=previous;}
+    }
     /** pleaseFix (IDS 1.0.16 §46.2): {@code lookback} is the GLS PRE window (record tick and K
      * prior ticks) or null. Null keeps the previous path exactly. */
     static DcrtContactBatch select(MinecraftServer server,Pair pair,List<Contact> input,List<CollisionFrame.Snapshot> pre,
@@ -359,12 +385,20 @@ final class DcrtContactBatch {
         // restricted views and separation probes share this charged cache.
         int auditCount=0;
         final boolean rearm=gls&&PleaseFixSettings.glsRearmActive();
-        for(var cluster:clusters)if(needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,gls,rearm))auditCount++;
+        // pleaseFix3 §48.2: the previous tick's first record of a contact may have been omitted by
+        // the cap. Only then may an impact-size record without a linear approach (the impulse has
+        // already been applied) ask for the re-arm proof; GLS still has to prove separation,
+        // closing and the two-tick certificate.
+        final boolean lateFirstRecord=rearm&&PleaseFixSettings.capOmissionActive()&&capOmission.omitted(tick-1,tick);
+        final Set<Contact> rearmApproach;
+        if(lateFirstRecord){rearmApproach=new HashSet<>(eligibleApproach);rearmApproach.addAll(records);}
+        else rearmApproach=eligibleApproach;
+        for(var cluster:clusters)if(needsAudit(cluster,history,eligibleApproach,rearmApproach,settings,fullPairArmed,now,gls,rearm))auditCount++;
         int budget=SableContactRegions.RUNTIME_MAX_UNIQUE_CELLS_PER_SIDE/Math.max(1,auditCount);
         var accepted=new ArrayList<Part>();var admitted=new HashSet<Contact>();boolean restingOnly=true;
         for(var cluster:clusters){
             var routes=cluster.routes;
-            boolean audit=needsAudit(cluster,history,eligibleApproach,settings,fullPairArmed,now,gls,rearm);
+            boolean audit=needsAudit(cluster,history,eligibleApproach,rearmApproach,settings,fullPairArmed,now,gls,rearm);
             SableContactRegions.Prepared prepared=null;TargetDirections auditDirections=null;
             var auditRecords=new ArrayList<Contact>();
             if(audit){
@@ -460,7 +494,7 @@ final class DcrtContactBatch {
                 // impact-size record's own witness pair after the region's last credit.
                 List<Contact> rearmCandidates=List.of();
                 if(!eligibleTrack&&rearm&&!fullPairArmed&&!r.withhold&&prepared!=null&&track.pendingTick<0&&lookback!=null&&!lookback.isEmpty())
-                    rearmCandidates=approaching.stream().filter(c->settings.candidate(c.rawImpactScalar())>=1).toList();
+                    rearmCandidates=r.records.stream().filter(c->rearmApproach.contains(c)&&settings.candidate(c.rawImpactScalar())>=1).toList();
                 boolean candidate=!r.withhold&&prepared!=null&&(eligibleTrack&&(velocityCandidate||!lookbackCandidates.isEmpty())||!rearmCandidates.isEmpty());
                 if(!candidate){
                     boolean impactF=r.records.stream().anyMatch(c->settings.candidate(c.rawImpactScalar())>=1);
@@ -473,7 +507,7 @@ final class DcrtContactBatch {
                 if(candidate){
                     restingOnly=false;
                     var proofRecords=velocityCandidate?approaching:lookbackCandidates;
-                    var proof=!eligibleTrack?rearmRecords(pair,rearmCandidates,pre,proofs,prepared,lookback,track.lastCredit,track.id)
+                    var proof=!eligibleTrack?rearmRecords(pair,rearmCandidates,pre,proofs,prepared,lookback,track.lastCredit,track.id,lateFirstRecord)
                             :fullPairArmed&&velocityCandidate?new GapProof(approaching,false)
                             :continuous!=null?provedContinuousRecords(pair,proofRecords,pre,proofs,prepared,continuous,reentry,track.id,lookback,track.lastCredit)
                             :provedRecords(pair,proofRecords,pre,proofs,prepared,reentry,track.id,lookback,track.lastCredit);
@@ -601,7 +635,7 @@ final class DcrtContactBatch {
             return new CoverageKey(c.pollId(),c.runtimeStamp(),c.idA(),c.idB(),c.frameA(),c.frameB(),c.rawImpactScalar());
         }
     }
-    private static boolean needsAudit(Cluster cluster,DirectionalContactRegions history,Set<Contact> approaching,Settings settings,boolean fullPairArmed,long now,boolean gls,boolean rearm){
+    private static boolean needsAudit(Cluster cluster,DirectionalContactRegions history,Set<Contact> approaching,Set<Contact> rearmApproach,Settings settings,boolean fullPairArmed,long now,boolean gls,boolean rearm){
         for(var r:cluster.routes){
             if(r.track==null)return true; // first observation, including support
             if(r.track.ambiguousTick==now)continue;
@@ -611,7 +645,7 @@ final class DcrtContactBatch {
             if(eligible&&r.records.stream().anyMatch(c->(gls||approaching.contains(c))&&settings.candidate(c.rawImpactScalar())>=1))return true;
             // pleaseFix2 §47.2: a spent/observed region is audited only for a velocity-approaching
             // impact-size record (a resting heavy contact is never audited for re-arm every tick).
-            if(!eligible&&rearm&&!fullPairArmed&&r.track.pendingTick<0&&r.records.stream().anyMatch(c->approaching.contains(c)&&settings.candidate(c.rawImpactScalar())>=1))return true;
+            if(!eligible&&rearm&&!fullPairArmed&&r.track.pendingTick<0&&r.records.stream().anyMatch(c->rearmApproach.contains(c)&&settings.candidate(c.rawImpactScalar())>=1))return true;
         }
         return false;
     }
@@ -751,7 +785,7 @@ final class DcrtContactBatch {
      * credit. Invalid capture/pose fails the whole region closed, as in provedRecords. */
     private static GapProof rearmRecords(Pair pair,List<Contact> records,List<CollisionFrame.Snapshot> pre,
                                          Map<NormalKey,NativeEffectDirection.Result> normals,SableContactRegions.Prepared prepared,
-                                         List<CollisionFrame.Snapshot> lookback,long lastCredit,long region){
+                                         List<CollisionFrame.Snapshot> lookback,long lastCredit,long region,boolean lateFirstRecord){
         final boolean diag=RogTrace.rejectEnabled();
         if(records.isEmpty()||lookback==null||lookback.isEmpty())return new GapProof(List.of(),false);
         if(prepared.direct.trace().failure()!=SableContactRegions.AuditFailure.NONE
@@ -771,7 +805,9 @@ final class DcrtContactBatch {
                 return new GapProof(List.of(),status==GapStatus.AUDIT_BUDGET_EXHAUSTED);
             }
             if(status==GapStatus.AMBIGUOUS_TARGET){retryable=true;if(diag)RogTrace.reject("GLS_REARM","AMBIGUOUS_TARGET:"+detail.cause());continue;}
-            if(!NativeApproachEvidence.regionApproach(NativeApproachEvidence.earliestClosing(pair,pre,normal,record.serverTick()))){
+            // §48.2: a late first record (previous record omitted by the cap) has already received its
+            // impulse; its approach is the GLS geometric closing below, never its force.
+            if(!lateFirstRecord&&!NativeApproachEvidence.regionApproach(NativeApproachEvidence.earliestClosing(pair,pre,normal,record.serverTick()))){
                 if(diag)RogTrace.reject("GLS_REARM","NOT_APPROACHING");continue;}
             int sa=SableConsumerTargets.sourceSide(pair.a().stableKey(),record,pair.dimension());
             int sb=SableConsumerTargets.sourceSide(pair.b().stableKey(),record,pair.dimension());
@@ -846,6 +882,15 @@ final class DcrtContactBatch {
             if(!positive&&StabilizerSettings.current().solomonAuthority()&&StabilizerSettings.current().satGeometryActive()
                     &&record.runtimeStamp().sameCapture(first.runtimeStamp())&&shapeUnchanged(pair.dimension(),a,b,first.shapeRevision())
                     &&candidateSectionsUnchanged(record,first.shapeRevision())){
+                if(PleaseFixSettings.normalSeparationActive()){
+                    // §48.1: the fallback may only find a better NORMAL axis (rotated face), never a
+                    // tangential one; the linear approach below is unchanged.
+                    double normalGap=normalAxisGap(a,b,pa,pb,normal.forOwner(pair.a().stableKey()).inward());
+                    if(Double.isFinite(normalGap)&&normalGap>RealFixBoundsEvidence.APPROACH_DELTA){
+                        if(RogTrace.evidenceSlot(Stage.R05,"SOLOMON_SAT_GAP"))RogTrace.detail(Stage.R05,"SOLOMON_SAT_GAP","pair={} projection={} separationLowerBound={} threshold={} axis=NORMAL_30 authority=GEOMETRIC_SEPARATION_ONLY",pair,minA-maxB,normalGap,RealFixBoundsEvidence.APPROACH_DELTA);
+                        return new GapDetail(GapStatus.PROVED,"NORMAL_AXIS_SEPARATION_1_32",minA,maxB,a.size(),b.size());
+                    }
+                }else{
                 var aa=orientedBoxes(a,pa);var bb=orientedBoxes(b,pb);
                 if(aa!=null&&bb!=null){
                     var sat=ContactGeometryProof.testSeparatingAxes(aa,bb);
@@ -853,6 +898,7 @@ final class DcrtContactBatch {
                         if(RogTrace.evidenceSlot(Stage.R05,"SOLOMON_SAT_GAP"))RogTrace.detail(Stage.R05,"SOLOMON_SAT_GAP","pair={} projection={} separationLowerBound={} threshold={} authority=GEOMETRIC_SEPARATION_ONLY",pair,minA-maxB,sat.bound(),RealFixBoundsEvidence.APPROACH_DELTA);
                         return new GapDetail(GapStatus.PROVED,"SAT_SEPARATION_1_32",minA,maxB,a.size(),b.size());
                     }
+                }
                 }
             }
             if(!positive&&lookback!=null&&!lookback.isEmpty()){
@@ -914,12 +960,16 @@ final class DcrtContactBatch {
             Pose pa=null,pb=null;
             if(usable){pa=BilateralContactSurface.prePose(record,sa==1,snap);pb=BilateralContactSurface.prePose(record,sb==1,snap);usable=pa!=null&&pb!=null;}
             if(!usable){instants.add(new GeometricLookbackSeparation.Instant(snap.serverTick(),clock.valid()?clock.index():-1,Double.NaN,Double.NaN,false));continue;}
-            double gap=instantGap(a,b,pa,pb,inward,stats);
+            // pleaseFix3 §48.1: an approach is a closing ALONG the contact normal. A tangential
+            // separation (SAT on any axis) is how sliding onto the next block looks; never authority.
+            double gap=PleaseFixSettings.normalSeparationActive()?normalAxisGap(a,b,pa,pb,inward):instantGap(a,b,pa,pb,inward,stats);
             boolean valid=shapeUnchanged(pair.dimension(),a,b,snap.shapeRevision())&&candidateSectionsUnchanged(record,snap.shapeRevision());
             instants.add(new GeometricLookbackSeparation.Instant(snap.serverTick(),clock.index(),clock.withinTickSeconds(),gap,valid));
         }
-        return rearm?GeometricLookbackSeparation.evaluateRearm(instants,record.serverTick(),lastCredit,NativeApproachEvidence.minClosingSpeed())
-                :GeometricLookbackSeparation.evaluate(instants,record.serverTick(),lastCredit,NativeApproachEvidence.minClosingSpeed());
+        final var omission=capOmission;final long recordTick=record.serverTick();
+        java.util.function.LongPredicate omitted=PleaseFixSettings.capOmissionActive()?t->omission.omitted(t,recordTick):GeometricLookbackSeparation.NO_OMISSION;
+        return rearm?GeometricLookbackSeparation.evaluateRearm(instants,recordTick,lastCredit,NativeApproachEvidence.minClosingSpeed(),omitted)
+                :GeometricLookbackSeparation.evaluate(instants,recordTick,lastCredit,NativeApproachEvidence.minClosingSpeed(),omitted);
     }
     /** rootFix3: read-only, same-witness temporal geometry. All collision boxes
      * are audited ONCE from the live owner and transformed against each PRE pose.
@@ -952,6 +1002,31 @@ final class DcrtContactBatch {
      * re-arm distance). A work bound only; SAT can only RAISE a sound lower bound. */
     static final double SAT_REFINE_BELOW=0.25;
     /** Projected gap, refined by the composite 15-axis SAT proof when {@code stats!=null}. */
+    /** pleaseFix3 (IDS 1.0.18 §48.1): separation of the witness sets ALONG the contact normal.
+     * Candidate axes are the Native normal itself and every box face axis of either side within
+     * the 30° region tolerance of it ({@link DirectionalContactRegions#ENTER_COS}); a rotated face
+     * may separate better than the exact Native normal. Each candidate is the union projection
+     * gap {@code min_A - max_B} (sound on that axis). A face axis far from the normal - the only
+     * axis that separates a block sliding onto the next block of the surface it rubs - is never
+     * used. Never larger than a SAT bound; equal to {@link #projectedGap} for an axis-aligned pair. */
+    static double normalAxisGap(List<Witness> a,List<Witness> b,Pose pa,Pose pb,Vec inwardLocalA){
+        Vec n=pa.toWorldNormal(inwardLocalA).unit();
+        var axes=new ArrayList<Vec>(7);axes.add(n);
+        for(var pose:new Pose[]{pa,pb})for(var local:new Vec[]{new Vec(1,0,0),new Vec(0,1,0),new Vec(0,0,1)}){
+            Vec u=pose.toWorldVector(local).unit();double c=u.dot(n);
+            if(Math.abs(c)>=DirectionalContactRegions.ENTER_COS-1e-12)axes.add(c<0?u.times(-1):u);
+        }
+        double best=Double.NEGATIVE_INFINITY;
+        for(var axis:axes){
+            double minA=Double.POSITIVE_INFINITY,maxB=Double.NEGATIVE_INFINITY;
+            for(var w:a)minA=Math.min(minA,projection(w.boxes,w.pos,pa,axis,true));
+            for(var w:b)maxB=Math.max(maxB,projection(w.boxes,w.pos,pb,axis,false));
+            double gap=minA-maxB;
+            if(!Double.isFinite(gap))return Double.NaN;
+            best=Math.max(best,gap);
+        }
+        return best;
+    }
     static double instantGap(List<Witness> a,List<Witness> b,Pose pa,Pose pb,Vec inward,GeometryStats stats){
         double projected=projectedGap(a,b,pa,pb,inward);
         if(stats==null)return projected;

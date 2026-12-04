@@ -405,14 +405,125 @@ final class PleaseFixTest {
     }
 
     // ---------------- Mode gating ----------------
+    // ---------------- pleaseFix3 §48.1 normal-axis separation ----------------
+    private static final Vec UP=new Vec(0,1,0);
+    private static final Pose WORLD_POSE=new Pose(ZERO,ZERO,new Vec(1,1,1),0,0,0,1);
+    private static DcrtContactBatch.Witness block(String owner,int x,int y,int z){
+        return new DcrtContactBatch.Witness(new GameImpactCredit.Target(owner,x+","+y+","+z,"minecraft:stone"),new BlockPos(x,y,z),List.of(CUBE));
+    }
+    private static Pose shifted(double x,double y,double z){return new Pose(new Vec(x,y,z),ZERO,new Vec(1,1,1),0,0,0,1);}
+    @Test void slidingOntoTheNextBlockOfTheRubbedFloorIsNotASeparation(){
+        // A plot block resting flush on the floor (top y=1) slides +x towards the next floor block.
+        var plot=List.of(block(PLOT,0,1,0));var nextFloor=List.of(block(WORLD,1,0,0));
+        var pose=shifted(-.5,0,0);
+        assertEquals(0,DcrtContactBatch.normalAxisGap(plot,nextFloor,pose,WORLD_POSE,UP),1e-9,"flush along the floor normal");
+        // The legacy SAT refinement finds the tangential axis and calls it a 0.5 block separation.
+        double sat=DcrtContactBatch.instantGap(plot,nextFloor,pose,WORLD_POSE,UP,new DcrtContactBatch.GeometryStats());
+        assertEquals(.5,sat,1e-9,"tangential separation, the source of friction credits");
+    }
+    @Test void normalAxisGapKeepsRealApproachesAndRotatedFaces(){
+        var plot=List.of(block(PLOT,0,1,0));
+        // landing: 0.2 above the floor block below, sliding at the same time
+        assertEquals(.2,DcrtContactBatch.normalAxisGap(plot,List.of(block(WORLD,0,0,0)),shifted(.3,.2,0),WORLD_POSE,UP),1e-9);
+        // a wall ahead along +x (the plot side is A, so A's inward normal points from the wall to the plot)
+        var wall=List.of(block(WORLD,3,1,0));
+        assertEquals(1.6,DcrtContactBatch.normalAxisGap(plot,wall,shifted(.4,0,0),WORLD_POSE,new Vec(-1,0,0)),1e-9);
+        // a plot rotated 20° about Z: its own face axis (within 30° of the normal) is a candidate,
+        // so the gap is never smaller than the exact-normal projection
+        double s=Math.sin(Math.toRadians(10)),c=Math.cos(Math.toRadians(10));
+        var tilted=new Pose(new Vec(0,.5,0),new Vec(.5,1.5,.5),new Vec(1,1,1),0,0,s,c);
+        var floor=List.of(block(WORLD,0,0,0));
+        double normal=DcrtContactBatch.projectedGap(plot,floor,tilted,WORLD_POSE,UP);
+        double best=DcrtContactBatch.normalAxisGap(plot,floor,tilted,WORLD_POSE,UP);
+        assertTrue(best>=normal-1e-12,best+" vs "+normal);
+    }
+    private static CollisionFrame.Snapshot slid(long tick,double x){
+        var body=new CollisionFrame.Body(ID,0,15,0,15,shifted(x,0,0),new Vec(2,0,0),ZERO,ZERO,true,null,7);
+        return new CollisionFrame.Snapshot(tick,tick,DIM,CollisionFrame.Phase.PRE_SOLVER,List.of(body),true,ContactBatchStamp.UNKNOWN,
+                new CollisionFrame.PhysicsClock(0,1,.05),0);
+    }
+    @Test void glsNeverProvesAnApproachFromSlidingAlongTheRubbedSurface(){
+        // The plot block rubs the underside of a World block row (flush along the normal) and
+        // slides +x at 2 blocks/s onto the next block of that row: tangential closing only.
+        var history=new ArrayList<CollisionFrame.Snapshot>();
+        for(long t=96;t<=100;t++)history.add(slid(t,-.1*(100-t)));
+        var c=record(100);
+        var normal=NativeEffectDirection.verify(PAIR,List.of(c),history);
+        assertEquals(2,normal.owners().size(),normal.reason());
+        var plot=List.of(block(PLOT,0,64,0));var next=List.of(block(WORLD,1,65,0));
+        boolean plotIsA=PAIR.a().stableKey().equals(PLOT);
+        var a=plotIsA?plot:next;var b=plotIsA?next:plot;
+        var proof=DcrtContactBatch.lookbackProof(PAIR,c,normal,a,b,history,-1);
+        assertFalse(proof.proved(),proof.brief());
+        assertEquals(Reason.NO_SEPARATION_IN_LOOKBACK,proof.reason(),proof.brief());
+        assertFalse(DcrtContactBatch.lookbackProof(PAIR,c,normal,a,b,history,-1,true).proved(),"nor a re-arm");
+        // Rollback: the 1.0.17 SAT-refined series proves this friction as an approach.
+        PleaseFixSettings.override(new PleaseFixSettings(true,true,true,true,true,true,false,true));
+        assertTrue(DcrtContactBatch.lookbackProof(PAIR,c,normal,a,b,history,-1).proved(),"documents the 1.0.17 behaviour");
+    }
+
+    // ---------------- pleaseFix3 §48.2 Native-cap omitted first record ----------------
+    private static List<Instant> contactSince99(){
+        var series=new ArrayList<>(uniform(100,.005,.2));
+        series.set(3,new Instant(99,0,0,-.001,true));
+        return series;
+    }
+    @Test void aCapOmittedFirstRecordIsProvedOnlyWithPositiveOmissionEvidence(){
+        var proof=GeometricLookbackSeparation.evaluate(contactSince99(),100,-1,MIN,t->t==99);
+        assertEquals(Status.PROVED,proof.status(),proof.brief());
+        assertEquals(Reason.PROVED_CAP_OMITTED_FIRST_RECORD,proof.reason());
+        assertEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,GeometricLookbackSeparation.evaluate(contactSince99(),100,-1,MIN,t->false).reason());
+        assertEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,GeometricLookbackSeparation.evaluate(contactSince99(),100,-1,MIN,t->t==98).reason(),
+                "omission must be possible for the tick the contact began");
+    }
+    @Test void omissionNeedsEverySaturatedTickAndNoRecordOfThePair(){
+        var capped=Set.of(98L,99L);
+        var o=new DcrtContactBatch.CapOmission(capped::contains,90);
+        assertTrue(o.omitted(98,100));assertTrue(o.omitted(99,100));
+        assertFalse(new DcrtContactBatch.CapOmission(Set.of(99L)::contains,90).omitted(98,100),"tick 98 was fully observed");
+        assertFalse(new DcrtContactBatch.CapOmission(capped::contains,98).omitted(98,100),"the Pair was seen: its record was not omitted");
+        assertFalse(o.omitted(100,100),"the record's own tick is not an omission");
+        assertFalse(new DcrtContactBatch.CapOmission(t->true,-1).omitted(100-GeometricLookbackSeparation.LOOKBACK_TICKS-1,100),"outside the lookback");
+        assertFalse(DcrtContactBatch.CapOmission.NONE.omitted(99,100));
+    }
+    @Test void omissionNeverPaysTheSameSeparationTwice(){
+        var proof=GeometricLookbackSeparation.evaluate(contactSince99(),100,97,MIN,t->true);
+        assertEquals(Reason.SEPARATION_NOT_AFTER_LAST_CREDIT,proof.reason(),proof.brief());
+        // still no new impact from a persistent contact with no separation at all
+        var resting=new ArrayList<Instant>();for(long t=96;t<=100;t++)resting.add(new Instant(t,0,0,-.001,true));
+        assertEquals(Reason.NO_SEPARATION_IN_LOOKBACK,GeometricLookbackSeparation.evaluate(resting,100,-1,MIN,t->true).reason());
+    }
+    @Test void omissionKeepsTheTwoTickRearmCertificate(){
+        var proof=GeometricLookbackSeparation.evaluateRearm(contactSince99(),100,-1,MIN,t->t==99);
+        assertEquals(Reason.PROVED_REARM_CAP_OMITTED,proof.reason(),proof.brief());
+        // one separated instant only: the tick before it is in contact
+        var single=new ArrayList<Instant>();
+        single.add(new Instant(96,0,0,-.001,true));single.add(new Instant(97,0,0,.05,true));
+        single.add(new Instant(98,0,0,.01,true));single.add(new Instant(99,0,0,-.001,true));single.add(new Instant(100,0,0,-.002,true));
+        assertEquals(Reason.REARM_SINGLE_TICK_SEPARATION,GeometricLookbackSeparation.evaluateRearm(single,100,-1,MIN,t->true).reason());
+    }
+    @Test void lookbackProofTakesTheCallersOmissionEvidenceOnly(){
+        var history=new ArrayList<CollisionFrame.Snapshot>();
+        for(long t=96;t<=100;t++)history.add(pre(t,t<99?.05+.1*(98-t):-.001));
+        var c=record(100);
+        var normal=NativeEffectDirection.verify(PAIR,List.of(c),history);
+        var plot=List.of(block(PLOT,0,64,0));var world=List.of(block(WORLD,0,65,0));
+        boolean plotIsA=PAIR.a().stableKey().equals(PLOT);
+        var a=plotIsA?plot:world;var b=plotIsA?world:plot;
+        assertEquals(Reason.CONTACT_BEGAN_PREVIOUS_TICK,DcrtContactBatch.lookbackProof(PAIR,c,normal,a,b,history,-1).reason(),"no select scope: no omission");
+        PleaseFixSettings.override(new PleaseFixSettings(true,true,true,true,true,true,true,false));
+        assertFalse(PleaseFixSettings.capOmissionActive());
+    }
     @Test void everyPleaseFixPathIsActualOnlyInExperimental(){
         assertTrue(PleaseFixSettings.glsActive());assertTrue(PleaseFixSettings.regionIsolationActive());
         assertTrue(PleaseFixSettings.capArmedRetentionActive());assertTrue(PleaseFixSettings.partialComponentsActive());
         assertTrue(PleaseFixSettings.routeMergeActive());assertTrue(PleaseFixSettings.glsRearmActive());
+        assertTrue(PleaseFixSettings.normalSeparationActive());assertTrue(PleaseFixSettings.capOmissionActive());
         StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));
         assertFalse(PleaseFixSettings.glsActive());assertFalse(PleaseFixSettings.regionIsolationActive());
         assertFalse(PleaseFixSettings.capArmedRetentionActive());assertFalse(PleaseFixSettings.partialComponentsActive());
         assertFalse(PleaseFixSettings.routeMergeActive());assertFalse(PleaseFixSettings.glsRearmActive());
+        assertFalse(PleaseFixSettings.normalSeparationActive());assertFalse(PleaseFixSettings.capOmissionActive());
         // LEGACY keeps the historical discard of an incomplete component.
         var legacy=SuperFixBilateralSurfaceTest.surface(false,true,true,0);
         assertTrue(legacy.matches().isEmpty());assertEquals(0,legacy.partialReservedA());
@@ -422,6 +533,8 @@ final class PleaseFixTest {
         // the re-arm uses the lookback itself: it is never active without gls
         PleaseFixSettings.override(new PleaseFixSettings(false,true,true,true,true,true));
         assertFalse(PleaseFixSettings.glsRearmActive());assertTrue(PleaseFixSettings.routeMergeActive());
+        assertFalse(PleaseFixSettings.capOmissionActive(),"the omission is part of the GLS proof");
+        assertTrue(PleaseFixSettings.normalSeparationActive());
         assertTrue(PleaseFixSettings.summary().contains(PleaseFixSettings.REVISION));
     }
     @Test void glsWindowRetainsTheLookbackAndThePendingTtl(){

@@ -1,6 +1,20 @@
-# PDD 0.6.1-pleaseFix2 — Physical Destructive and Deforming
+# PDD 0.6.1-pleaseFix3 — Physical Destructive and Deforming
 
-**현재 개발 검증 후보: `0.6.1-pleaseFix2` (IDS 1.0.17 §47, 기반 IDS 1.0.16 §46).** pleaseFix 인게임 로그(`latest.log`, Android NeoForge 21.1.267)에서 기능이 거의 작동하지 않은 원인 2가지를 실제 경로에서 보완한다. SHADOW/병렬 평가는 없으며 EXPERIMENTAL에서만 작동하고 LEGACY는 기존 경로 그대로다.
+**현재 개발 검증 후보: `0.6.1-pleaseFix3` (IDS 1.0.18 §48, 기반 IDS 1.0.17 §47 · 1.0.16 §46).** pleaseFix2 인게임 시험(Galaxy S21, NeoForge 21.1.267)에서 보고된 두 문제를 실제 경로에서 보완한다. SHADOW/병렬 평가 없음. EXPERIMENTAL에서만 작동하고 LEGACY는 그대로다. 새 물리 문턱 없음(1/32, 0.15, K=4, 30° 영역 허용각 재사용).
+- **미끄러지는 동안 마찰 중인 정적 블록에 F 승인 → `normalSeparation` (§48.1):** GLS gap 시계열과 단일 PRE SAT 보조 증명이 *임의 축* SAT 분리를 인정해, 바닥과 같은 높이로 맞닿아 미끄러지는 블록이 다음 블록으로 넘어가는 접선 거리를 "분리 후 접근"으로 계산했다(PRE 속도에는 중력분이 있어 선속도 게이트도 통과). 이제 새 충돌 권한을 주는 분리는 **접촉 법선 축**(Native 법선 또는 그 30° 이내 상자 면 축)에서만 측정한다. 바닥→벽, 벽→바닥 충돌은 법선 방향 접근이라 그대로 승인된다.
+- **접촉 중(접지) Plot에 다른 Plot이 충돌하면 거절 → `capOmission` (§48.2):** 접지 Plot의 World 접촉 기록이 Native poll 상한(100)을 채우면(시험 로그 47.8%) 첫 충돌 틱의 Plot–Plot 기록이 잘리고, 다음 틱 기록은 `CONTACT_BEGAN_PREVIOUS_TICK`으로 거절되었다. 이제 첫 접촉 틱부터 기록 틱 직전까지 **모든 poll이 포화**였고 **그 Pair의 기록이 그 사이 하나도 없을 때만** 그 규칙을 면제한다. 분리 증명, 마지막 Credit 이후 1회 지급, 2틱 재무장 인증, 기하 접근 속도는 그대로 요구한다.
+- 롤백 스위치: 기존 6개 + `-Dpdd.pleasefix.normalSeparation=false`, `-Dpdd.pleasefix.capOmission=false`.
+- 로그 키: `PROVED_CAP_OMITTED_FIRST_RECORD`, `PROVED_REARM_CAP_OMITTED`, `NORMAL_AXIS_SEPARATION_1_32` (기존 `PLEASEFIX_GLS_PROVED`/`PLEASEFIX_GLS_REARM` 줄에 표시).
+- [통합설계서 1.0.18](docs/PDD-1.0.18-Integrated-Design-Specification.md) · [검증 보고](docs/verification/PDD-0.6.1-pleaseFix3.md) · [필수 배포 검증 규약](docs/PDD-RELEASE-VERIFICATION-RULES.md)
+- JUnit 선언 1142개 (1134 + PleaseFixTest 8). Gradle: `./gradlew clean test --no-daemon`, `./gradlew build --no-daemon`.
+- 인게임 시험 JVM: `bash scripts/run-pleasefix-test.sh args` / `scripts\run-pleasefix-test.bat args` 및 `scripts/pleasefix-jvm-args.txt`.
+- **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-pleaseFix3.jar` 단 하나. 백업 월드 사용. 저장 스키마 유지.
+
+---
+
+## 역사적 배포 기록 (현재 실행 규약 아님)
+
+**이전 테스트 후보: `0.6.1-pleaseFix2` (IDS 1.0.17 §47, 기반 IDS 1.0.16 §46).** pleaseFix 인게임 로그(`latest.log`, Android NeoForge 21.1.267)에서 기능이 거의 작동하지 않은 원인 2가지를 실제 경로에서 보완한다. SHADOW/병렬 평가는 없으며 EXPERIMENTAL에서만 작동하고 LEGACY는 기존 경로 그대로다.
 - **원인 1 — Region 경로 모호 교착 (Region 판정의 95%):** 한 Native record가 같은 방향의 옛 Region 여러 개에 걸리면 1.0.16 격리가 매 틱 그 Region들을 보류하여 영원히 판정이 나지 않았다. **보완(§47.1 `routeMerge`):** 후보 Region들을 가장 최근 Region 하나로 병합하되 가장 보수적인 latch(소비 여부 OR, 최신 Credit 틱, 모두 ARMED가 아니면 gap 사슬 초기화)를 물려받는다. 병합은 권한을 제거할 뿐 만들지 않는다. PENDING 예약은 병합하지 않는다.
 - **원인 2 — 소비·관측된 Region 재무장 불가:** 국소 평면 gap 증명이 실제 환경에서 항상 `NO_PLANAR_WORLD_FOOTPRINT`로 실패해 한 번 접촉한 Region은 12~25 b/s 재충돌도 `NO_SHAPE_AUDIT|APPROACHING|IMPACT_F`로 거절되었다. **보완(§47.2 `glsRearm`):** GLS 증명에 ARMED와 같은 2틱 연속 분리 인증(분리 틱의 이전 틱 존재 + 그 사이 모든 instant gap>1/32)을 더해 재무장한다. 마지막 Credit 이후 분리만 인정, 1/32·0.15 문턱 그대로.
 - 진단: `PRE_GAP_DETAIL`에 `gls=` 증명 요약, 새 로그 키 `PLEASEFIX_ROUTE_MERGED`, `PLEASEFIX_GLS_REARM`, `PLEASEFIX_GLS_REARM_REJECTED`, 판정 `ROUTE_MERGED_CONSERVATIVE`, `CANDIDATE_GLS_REARM_PROVED`.
@@ -9,10 +23,6 @@
 - JUnit 선언 1134개 (1126 + PleaseFixTest 8). Gradle: `./gradlew clean test --no-daemon`, `./gradlew build --no-daemon` (`check` → `pleaseFixCheck` → 기존 전체 게이트 + EXPERIMENTAL 실제 경로 JVM `pleaseFixActualTest`).
 - 인게임 시험 JVM: `scripts/run-pleasefix-test.sh` / `scripts/run-pleasefix-test.bat` 및 `scripts/pleasefix-jvm-args.txt`.
 - **설치 대상:** `build/libs/physical-destroy-deform-0.6.1-pleaseFix2.jar` 단 하나. 백업 월드 사용. 저장 스키마 유지.
-
----
-
-## 역사적 배포 기록 (현재 실행 규약 아님)
 
 **이전 테스트 후보: `0.6.1-pleaseFix` (IDS 1.0.16 §46).** 자연스러운 충돌 파괴를 막던 실제 경로의 증명 결함을 보완한다. SHADOW/병렬 평가는 없으며 모든 보완은 기본 EXPERIMENTAL 실제 경로에서만 작동하고, LEGACY는 기존 경로 그대로다.
 - **GLS (Geometric Lookback Separation):** 단일 PRE gap(>1/32)이 실패하면, 동일 목격 블록 쌍을 최근 K=4틱의 실제 PRE pose에서 재측정해 분리 시점과 기하 접근속도(pose 차분, 회전 포함)를 증명한다. 누락 틱=UNKNOWN, 이전 틱 접촉=REJECTED, 마지막 Credit 이전 분리 재사용 금지. 1/32·0.15 문턱은 그대로.

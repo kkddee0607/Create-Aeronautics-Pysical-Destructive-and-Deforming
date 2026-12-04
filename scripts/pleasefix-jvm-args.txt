@@ -12,3 +12,5 @@
 -Dpdd.pleasefix.partialComponents=true
 -Dpdd.pleasefix.routeMerge=true
 -Dpdd.pleasefix.glsRearm=true
+-Dpdd.pleasefix.normalSeparation=true
+-Dpdd.pleasefix.capOmission=true

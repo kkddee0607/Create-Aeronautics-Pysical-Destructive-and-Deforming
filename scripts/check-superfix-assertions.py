@@ -112,5 +112,13 @@ for term in ('evaluateRearm(','REARM_SINGLE_TICK_SEPARATION','PROVED_REARM'):
     if term not in gls:errors.append(f'missing pleaseFix2 GLS re-arm rule: {term}')
 for term in ('history.merge(possible,now)','"ROUTE_MERGED_CONSERVATIVE"','"PLEASEFIX_ROUTE_MERGED"','rearmRecords(','"PLEASEFIX_GLS_REARM"','PleaseFixSettings.glsRearmActive()','PleaseFixSettings.routeMergeActive()'):
     if term not in dcrt:errors.append(f'missing pleaseFix2 DCRT wiring: {term}')
+# pleaseFix3 / IDS 1.0.18 §48: normal-axis separation and Native-cap omitted first record.
+for term in ('static double normalAxisGap(','PleaseFixSettings.normalSeparationActive()?normalAxisGap(','"NORMAL_AXIS_SEPARATION_1_32"',
+             'record CapOmission(','capOmission.omitted(tick-1,tick)','PleaseFixSettings.capOmissionActive()'):
+    if term not in dcrt:errors.append(f'missing pleaseFix3 DCRT wiring: {term}')
+for term in ('PROVED_CAP_OMITTED_FIRST_RECORD','firstContactOmitted.test(x.tick())'):
+    if term not in gls:errors.append(f'missing pleaseFix3 GLS rule: {term}')
+for term in ('noteCappedTick(stamp.dimension,stamp.tick)','new DcrtContactBatch.CapOmission(','final long priorRecordTick=t.lastRecordTick;'):
+    if term not in bridge:errors.append(f'missing pleaseFix3 bridge wiring: {term}')
 if errors:raise SystemExit('\n'.join(errors))
-print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC, rootFix-rogFix diagnostics, rootFix3-fix, pleaseFix (GLS, isolation, cap ARMED, partial components) and pleaseFix2 (route merge, GLS re-arm) wiring present')
+print('DuoDCRTFix static contact routing guard PASS: exact/patch/ledger, stress repair, rootFix2 IPC, rootFix-rogFix diagnostics, rootFix3-fix, pleaseFix (GLS, isolation, cap ARMED, partial components) pleaseFix2 (route merge, GLS re-arm) and pleaseFix3 (normal-axis separation, cap-omitted first record) wiring present')

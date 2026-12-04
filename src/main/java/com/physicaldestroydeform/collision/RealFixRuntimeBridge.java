@@ -98,6 +98,17 @@ public final class RealFixRuntimeBridge {
     public void setWorldCommitService(WorldCommitService next){this.worldCommit=next;}
     public void setPlotCommitService(PlotCommitService next){this.plotCommit=next;}
     private final Map<Pair,Tracked> tracked=new HashMap<>();
+    /** pleaseFix3 §48.2: native ticks whose poll was saturated (cap 100), per dimension. Bounded. */
+    private final Map<String,java.util.TreeSet<Long>> cappedNativeTicks=new HashMap<>();
+    private static final int CAPPED_TICK_HISTORY=16;
+    private void noteCappedTick(String dimension,long tick){
+        var ticks=cappedNativeTicks.computeIfAbsent(dimension,k->new java.util.TreeSet<>());
+        ticks.add(tick);
+        while(!ticks.isEmpty()&&ticks.first()<tick-CAPPED_TICK_HISTORY)ticks.pollFirst();
+    }
+    private boolean cappedTick(String dimension,long tick){
+        var ticks=cappedNativeTicks.get(dimension);return ticks!=null&&ticks.contains(tick);
+    }
     private final Map<String,Generation> generations=new HashMap<>();
     private long credited,observed,zero,missingOwner,ambiguousOwners,missingTarget;
     private long r2Verified, r2Rejected, r3Verified, prearmed, r1Fallback;
@@ -168,6 +179,8 @@ public final class RealFixRuntimeBridge {
         Box previousA,previousB;
         // Raw contact observation is distinct from loss of coverage and mapped targets.
         long lastSeen=-1;
+        /** pleaseFix3 §48.2: last native tick in which this Pair had ANY record (every path). */
+        long lastRecordTick=-1;
         long lastUnknownTick=-1;
         long lastMappedContactTick=-1;
         long lastProcessed=-1;
@@ -251,7 +264,7 @@ public final class RealFixRuntimeBridge {
     }
 
     public void clear() {
-        credit.clear();regionLedger.clear();worldClearance.clear();tracked.clear();generations.clear();lastLocalGap=null;lastFullGap=null;
+        credit.clear();regionLedger.clear();worldClearance.clear();tracked.clear();cappedNativeTicks.clear();generations.clear();lastLocalGap=null;lastFullGap=null;
         rootFix3.clear();
         contactHistory.clear();impactScheduler.clear();peakCollector.clear();
         runId=UUID.randomUUID().toString();
@@ -421,6 +434,7 @@ public final class RealFixRuntimeBridge {
             }
             NativeEffectGroups.Batch batch=NativeEffectGroups.aggregate(stamp.dimension,stamp.tick,copied);
             boolean pollCap=values.stream().anyMatch(NativeCollisionTelemetry.Contact::capSaturated);
+            if(pollCap)noteCappedTick(stamp.dimension,stamp.tick);
             boolean batchValid=batch.invalidRecords()==0&&batch.discardedRecords()==0&&!batch.malformedArray();
             var preStatus=ContactBatchStamp.preStatus(capture,pre);
             var batchQuality=NativeObservationQuality.classify(complete&&staleNative==0&&pre.size()==preInput.size(),pollCap,batchValid,
@@ -489,7 +503,7 @@ public final class RealFixRuntimeBridge {
                 if(ownerPairCounts.getOrDefault(scene,0)!=1) {
                     contacted.add(pair);
                     contactHistory.invalidatePair(pair);
-                    var oldTrack=tracked.get(pair);if(oldTrack!=null)observeUnknown(pair,oldTrack,now,true,true,"AMBIGUOUS_STABLE_OWNER_PAIR");
+                    var oldTrack=tracked.get(pair);if(oldTrack!=null){oldTrack.lastRecordTick=Math.max(oldTrack.lastRecordTick,stamp.tick);observeUnknown(pair,oldTrack,now,true,true,"AMBIGUOUS_STABLE_OWNER_PAIR");}
                     zero++;
                     if(RogTrace.sample(Stage.R02,"AMBIGUOUS_STABLE_PAIR"))RogTrace.detail(Stage.R02,"AMBIGUOUS_STABLE_PAIR","pairCount={} records={}",ownerPairCounts.getOrDefault(scene,0),records.size());
                     if(logCounts[0]++<MAX_LOG_PER_TICK){ if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) log.warn("[PDD-EPISODE] dimension={} tick={} reason=AMBIGUOUS_STABLE_OWNER_PAIR Q=0",stamp.dimension,stamp.tick); }
@@ -505,6 +519,9 @@ public final class RealFixRuntimeBridge {
                 if(trackedPair==null && tracked.size()<MAX_TRACKED){trackedPair=new Tracked();tracked.put(pair,trackedPair);}
                 final Tracked t=trackedPair;
                 if(t==null){if(RogTrace.rejectEnabled())RogTrace.reject("PAIR_STATE","TRACKED_PAIR_CAPACITY_FULL_Q0");contacted.add(pair);zero++;continue;}
+                // pleaseFix3 §48.2: read before this tick's record is noted; a new Pair has none.
+                final long priorRecordTick=t.lastRecordTick;
+                t.lastRecordTick=Math.max(t.lastRecordTick,stamp.tick);
                 boolean fullPairArmed=beforeAudit.phase()==Phase.ARMED&&t.lastSeparatedTick>t.lastSeen;
                 var massSafe=massEpochs.validate(stamp.dimension,stamp.tick,records);
                 // A masked owner COM frame invalidates this Pair's evidence whether or not the poll was capped.
@@ -575,7 +592,8 @@ public final class RealFixRuntimeBridge {
                     selection=DcrtContactBatch.select(server,pair,evidence,evidencePre,evidenceTick,now,sourceComplete,fullPairArmed,credit.settings(),t.regionHistory,
                             track->gapRequests.add(new GapRequest(pair,track)),
                             newProofAuthority?proofForSelection:null,
-                            rootFix3.lookback(pair.dimension(),evidenceTick));
+                            rootFix3.lookback(pair.dimension(),evidenceTick),
+                            new DcrtContactBatch.CapOmission(tickNo->cappedTick(pair.dimension(),tickNo),priorRecordTick));
                 }catch(RuntimeException invalid){
                     gapRequests.subList(gapRequestStart,gapRequests.size()).clear();
                     observeUnknown(pair,t,now,true,true,"DCRT_SELECTION_EXCEPTION_"+invalid.getClass().getSimpleName());

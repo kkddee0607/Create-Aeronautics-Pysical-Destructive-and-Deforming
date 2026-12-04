@@ -9,6 +9,8 @@ import static com.physicaldestroydeform.collision.FrameMath.Vec;
 final class DirectionalContactRegions {
     static final int MAX_TRACKS=16, MAX_WITNESSES=2048;
     private static final double ENTER=Math.cos(Math.toRadians(30)), KEEP=Math.cos(Math.toRadians(40));
+    /** The 30° "same contact direction" tolerance, shared with the §48.1 normal-axis gap. */
+    static final double ENTER_COS=ENTER;
     record Direction(Vec a,Vec b) {
         Direction {a=a.unit();b=b.unit();}
         boolean near(Direction other,double cos){return a.dot(other.a)>=cos-1e-12&&b.dot(other.b)>=cos-1e-12;}

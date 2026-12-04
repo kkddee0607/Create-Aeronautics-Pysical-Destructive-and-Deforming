@@ -1,5 +1,5 @@
 @echo off
-rem PDD 0.6.1-pleaseFix2 test launcher for Windows (IDS 1.0.16 section 46, IDS 1.0.17 section 47).
+rem PDD 0.6.1-pleaseFix3 test launcher for Windows (IDS 1.0.16 section 46, 1.0.17 section 47, 1.0.18 section 48).
 rem
 rem   scripts\run-pleasefix-test.bat verify                  Gradle clean test + build
 rem   scripts\run-pleasefix-test.bat args                    print the JVM arguments (paste into the launcher)
@@ -7,12 +7,12 @@ rem   scripts\run-pleasefix-test.bat install ^<instanceDir^>   put the JAR into 
 rem   scripts\run-pleasefix-test.bat server  ^<serverDir^>     install + start a NeoForge 21.1.228 server
 rem   scripts\run-pleasefix-test.bat summary ^<latest.log^>    count pleaseFix evidence lines
 rem
-rem Rollback of single features: set PDD_ROLLBACK=gls,regionIsolation,capArmedRetention,partialComponents,routeMerge,glsRearm
+rem Rollback of single features: set PDD_ROLLBACK=gls,regionIsolation,capArmedRetention,partialComponents,routeMerge,glsRearm,normalSeparation,capOmission
 rem LEGACY comparison:           set PDD_LEGACY=1
 rem Older physical-destroy-deform-*.jar files are MOVED to mods\.pdd-disabled\ (never deleted).
 setlocal EnableExtensions EnableDelayedExpansion
 
-set "RELEASE=0.6.1-pleaseFix2"
+set "RELEASE=0.6.1-pleaseFix3"
 set "NEOFORGE=21.1.228"
 set "ROOT=%~dp0.."
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
@@ -118,7 +118,7 @@ if not exist "%~1" (echo [pleasefix] log not found: %~1 & exit /b 1)
 echo ================ PDD %RELEASE% log summary: %~1
 findstr /C:"[PDD-SESSION] phase=START" "%~1"
 findstr /C:"[PDD-PLEASEFIX] phase=START" "%~1" || echo (no [PDD-PLEASEFIX] start line: wrong JAR?)
-for %%K in (PLEASEFIX_GLS_PROVED PLEASEFIX_CAP_ARMED_RETAINED PLEASEFIX_PARTIAL_COMPONENT COMPONENT_DISCARDED PLEASEFIX_ROUTE_MERGED PLEASEFIX_GLS_REARM PLEASEFIX_GLS_REARM_REJECTED CANDIDATE_GLS_REARM_PROVED ROUTE_AMBIGUOUS) do (
+for %%K in (PLEASEFIX_GLS_PROVED PLEASEFIX_CAP_ARMED_RETAINED PLEASEFIX_PARTIAL_COMPONENT COMPONENT_DISCARDED PLEASEFIX_ROUTE_MERGED PLEASEFIX_GLS_REARM PLEASEFIX_GLS_REARM_REJECTED CANDIDATE_GLS_REARM_PROVED ROUTE_AMBIGUOUS PROVED_CAP_OMITTED_FIRST_RECORD PROVED_REARM_CAP_OMITTED NORMAL_AXIS_SEPARATION_1_32 CONTACT_BEGAN_PREVIOUS_TICK) do (
   set "N=0"
   for /f %%C in ('findstr /C:"%%K" "%~1" ^| find /c /v ""') do set "N=%%C"
   echo   %%K !N!
