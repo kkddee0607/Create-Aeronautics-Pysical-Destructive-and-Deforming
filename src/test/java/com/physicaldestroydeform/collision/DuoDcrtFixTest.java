@@ -76,36 +76,37 @@ class DuoDcrtFixTest {
         assertTrue(DcrtContactBatch.positiveCandidateGap(1.1,1));assertFalse(DcrtContactBatch.positiveCandidateGap(1+1.0/32,1));
         assertFalse(DcrtContactBatch.positiveCandidateGap(Double.NaN,0));assertFalse(DcrtContactBatch.positiveCandidateGap(Double.MAX_VALUE,-Double.MAX_VALUE));
     }
-    /** IDS 1.0.11 IPC (rootFix2): a capped poll is admitted per Pair, so regions whose
-     * records were omitted are no longer erased to UNKNOWN wholesale. They follow the
-     * ordinary unobserved-region rule: fresh bilateral geometry is requested, and only
-     * an actually proved gap separates; a still-touching region keeps its consumed latch.
-     * Replaces the retired requestCappedGaps fixture with the same safety intent. */
-    @Test void cappedPollKeepsUnobservedRegionsAndRequiresAnActuallyProvedGap(){
-        var h=new DirectionalContactRegions();
-        var old=h.newTrack(DIR,1,false);h.contact(old,true);old.surface=SURFACE;
+    @Test void cappedIndependentRegionKeepsOnlyAnActuallyProvedGapStreak(){
+        var h=new DirectionalContactRegions();var old=h.newTrack(DIR,1,false);h.contact(old,true);
+        old.surface=SURFACE;
+        var p=pose(0,0,0);var q=pose(1,0,0);
+        var sample=new DcrtSpatialFootprint.Sample(new Vec(1,.5,.5),new Vec(0,.5,.5),p,q);
+        old.probe=DcrtSpatialFootprint.Probe.of(List.of(sample));
         var support=h.newTrack(DIR,1,false);h.contact(support,true);
+        var pos=new BlockPos(0,5,0);
+        var a=DcrtSpatialFootprint.Face.of(new Target(A.ownerKey(),"0,5,0","stone"),pos,CUBE,0,-1);
+        var b=DcrtSpatialFootprint.Face.of(new Target(B.ownerKey(),"0,5,0","stone"),pos,CUBE,0,1);
+        support.surface=new DcrtSpatialFootprint.Surface(List.of(a),List.of(b),List.of(new DcrtSpatialFootprint.FacePair(a,b)));
+        var unrelated=new DcrtSpatialFootprint.Sample(new Vec(1,5.5,.5),new Vec(0,5.5,.5),p,q);
+        support.probe=DcrtSpatialFootprint.Probe.of(List.of(unrelated));
         var requests=new java.util.ArrayList<DirectionalContactRegions.Track>();
-        // Geometry is requested; nothing is erased, armed or granted by the request.
-        DcrtContactBatch.requestUnobservedGaps(h,2,requests::add);
-        assertEquals(List.of(old,support),requests);
-        assertTrue(old.consumed);assertEquals(DirectionalContactRegions.Phase.ACTIVE_SPENT,old.phase);
-        assertEquals(DirectionalContactRegions.Phase.ACTIVE_SPENT,support.phase);
+        // This is a request for fresh bilateral geometry, not a separation or grant.
+        DcrtContactBatch.requestCappedGaps(h,2,List.of(unrelated),requests::add);
+        assertEquals(List.of(old),requests);assertTrue(old.consumed);assertEquals(DirectionalContactRegions.Phase.ACTIVE_SPENT,old.phase);
+        assertEquals(DirectionalContactRegions.Phase.UNKNOWN,support.phase);
         assertEquals(DcrtLocalGap.Result.PROVED,prove(1.3));
         h.separated(old,2);h.noteObservationIncomplete(support,2);
-        assertEquals(DirectionalContactRegions.Phase.UNKNOWN,support.phase);assertTrue(support.consumed);
-        requests.clear();DcrtContactBatch.requestUnobservedGaps(h,3,requests::add);
+        requests.clear();DcrtContactBatch.requestCappedGaps(h,3,List.of(unrelated),requests::add);
         assertTrue(requests.contains(old));assertEquals(1,old.gaps);
         h.separated(old,3);assertEquals(DirectionalContactRegions.Phase.ARMED,old.phase);
-        // Silence is not a gap: the still-touching region cannot be re-armed.
-        assertFalse(h.eligible(support,true,false));
+        h.noteObservationIncomplete(support,3);assertEquals(DirectionalContactRegions.Phase.UNKNOWN,support.phase);
+        requests.clear();DcrtContactBatch.requestCappedGaps(h,4,List.of(sample,unrelated),requests::add);
+        assertTrue(requests.isEmpty());assertEquals(DirectionalContactRegions.Phase.UNKNOWN,old.phase);assertTrue(old.consumed);
     }
-    @Test void invalidTransportStillBreaksAPriorRegionalGap(){
+    @Test void invalidCappedSampleCannotPreservePriorRegionalGap(){
         var h=new DirectionalContactRegions();var t=h.newTrack(DIR,1,false);h.contact(t,true);t.surface=SURFACE;
         h.separated(t,2);
-        // Transport/capture failure is not admitted; the whole history becomes UNKNOWN.
-        assertEquals(DcrtContactBatch.Admission.NO_PAIR_EVIDENCE,DcrtContactBatch.admission(NativeObservationQuality.TRANSPORT_LOSS.pairEvidenceUsable(),List.of()));
-        h.incomplete(3);
+        DcrtContactBatch.requestCappedGaps(h,3,List.of(),v->fail("missing samples"));
         assertEquals(0,t.gaps);assertEquals(DirectionalContactRegions.Phase.UNKNOWN,t.phase);assertTrue(t.consumed);
     }
     @Test void recentBilateralRearmCanBeUsedOnlyByTheSamePairedWitness(){

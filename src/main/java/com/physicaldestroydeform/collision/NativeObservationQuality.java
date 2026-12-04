@@ -18,8 +18,4 @@ enum NativeObservationQuality {
     boolean positiveRecordsUsable(boolean massValid){return massValid&&(this==COMPLETE||this==NATIVE_POLL_CAP);}
     /** A capped poll does not invalidate a separately read current shape. */
     boolean independentGeometryUsable(){return this==COMPLETE||this==NATIVE_POLL_CAP;}
-    /** IDS 1.0.11 IPC: the records a Pair actually received may be evaluated
-     * for that Pair alone. NATIVE_POLL_CAP only says omitted records are
-     * unknown; it is never a veto for, nor evidence about, another Pair. */
-    boolean pairEvidenceUsable(){return this==COMPLETE||this==NATIVE_POLL_CAP;}
 }

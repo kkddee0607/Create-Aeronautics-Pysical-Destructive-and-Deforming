@@ -5,8 +5,6 @@ import com.physicaldestroydeform.diagnostics.RogTrace.Stage;
 import com.physicaldestroydeform.MaterialProperties;
 import com.physicaldestroydeform.collision.ContactCreditLedger;
 import com.physicaldestroydeform.collision.GameImpactCredit;
-import com.physicaldestroydeform.collision.ImpactAuthority;
-import com.physicaldestroydeform.collision.StabilizerSettings;
 import com.physicaldestroydeform.state.SparseStateKey;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -52,12 +50,8 @@ public final class WorldIntentMapper {
             if(material==null){missingMat+=share.q();if(RogTrace.sample(Stage.R10,"PROJECTION_MATERIAL_MISSING"))RogTrace.detail(Stage.R10,"PROJECTION_MATERIAL_MISSING","credit={} target={} Q={}",grant.id(),target,share.q());continue;}
             String tag=incarnation.apply(key);
             if(tag==null||tag.isBlank()){missingInc+=share.q();if(RogTrace.sample(Stage.R10,"PROJECTION_INCARNATION_MISSING"))RogTrace.detail(Stage.R10,"PROJECTION_INCARNATION_MISSING","credit={} key={} Q={}",grant.id(),key,share.q());continue;}
-            var direction=directions.apply(target);
-            if(StabilizerSettings.current().solomonAuthority()&&!ImpactAuthority.sealedShare(grant,share,true,direction!=null).allows(ImpactAuthority.Feature.DIRECT_DAMAGE)){
-                rejected+=share.q();continue;
-            }
             var intent=new WorldCommitCore.Intent(id(grant,key),key,tag,share.q(),material.material(),
-                    materialGeneration,grant.tick(),grant.propagated(),material.revision(),direction);
+                    materialGeneration,grant.tick(),grant.propagated(),material.revision(),directions.apply(target));
             if(RogTrace.sample(Stage.R10,"CREDIT_PROJECTED"))RogTrace.detail(Stage.R10,"CREDIT_PROJECTED","credit={} applyId={} ownerLocalKey={} storageKey={} Q={} expectedIncarnation={} direction={}",grant.id(),intent.applyId(),key,intent.key(),intent.sealedQ(),intent.expectedIncarnation(),intent.deformationEvidence());
             out.add(intent);
         }

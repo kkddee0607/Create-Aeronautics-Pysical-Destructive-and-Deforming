@@ -15,7 +15,7 @@ import java.util.Objects;
  * No Minecraft/Sable mutable object crosses this boundary.</p>
  */
 public final class GameImpactCredit {
-    public static final String POLICY_REVISION = "PDD-IDS-1.0.11/0.6.1-rootFix2-IPC-REGION-AUTHORIZATION";
+    public static final String POLICY_REVISION = "PDD-IDS-1.0.10/0.6.1-duoDCRTFix-REGION-AUTHORIZATION";
     // User's 100^3 blocks * 4 mass-units/block * 10 m/s. This is a
     // GAME F index (mass * speed); without stopping time it is NOT Newtons.
     public static final double MAX_GAME_F = 100d * 100d * 100d * 4d * 10d;
@@ -343,62 +343,6 @@ public final class GameImpactCredit {
         return decision(s,Reason.APPROVED,frame,q);
     }
 
-    /** rootFix-rogFix DIAGNOSTIC: the Reason {@link #step(Frame)} would return for
-     * this frame from the CURRENT state, computed without mutating anything.
-     * Kept branch-for-branch identical to step(); a regression test pins them. */
-    Reason predict(Frame frame) {
-        Objects.requireNonNull(frame);
-        State s=states.get(frame.pair());
-        if(s==null){if(states.size()>=config.maxEntries())return Reason.STATE_CAPACITY_EXCEEDED;s=new State();}
-        if(frame.tick()<=s.tick)return Reason.STALE_FRAME;
-        if(frame.positivelySeparated())return Reason.SEPARATION_WARMUP;
-        if(frame.records().isEmpty())return Reason.UNKNOWN_SEPARATION;
-        if(s.phase==Phase.OBSERVATION_UNKNOWN)return Reason.INITIAL_CONTACT_UNKNOWN;
-        boolean pending;
-        if(s.phase==Phase.COOLING||s.phase==Phase.UNINITIALIZED){
-            if(!(s.phase==Phase.UNINITIALIZED&&frame.verifiedApproach()))return Reason.INITIAL_CONTACT_UNKNOWN;
-            pending=true;
-        }else if(s.phase==Phase.ARMED){
-            pending=frame.verifiedApproach();
-        }else if(s.phase==Phase.ACTIVE&&s.episode>0&&frame.independentlyVerifiedReimpact()&&frame.verifiedApproach()
-                &&frame.tick()-s.authorizationTick>=config.quietFrames()){
-            pending=true;
-        }else if(s.phase==Phase.ACTIVE&&s.episode==0&&frame.verifiedApproach()&&(!s.pendingApproach||s.burstFrames>=2)
-                &&(s.authorizationTick<0||frame.tick()-s.authorizationTick>=config.quietFrames())){
-            pending=true;
-        }else if(s.phase!=Phase.ACTIVE||!s.pendingApproach||s.burstFrames>=2){
-            return Reason.DUPLICATE_EPISODE;
-        }else pending=s.pendingApproach;
-        if(!pending)return Reason.APPROACH_UNVERIFIED;
-        if(frame.targetA()==null&&frame.targetB()==null)return Reason.TARGET_UNVERIFIED;
-        if(config.candidate(frame.forcePeak())<1.0)return Reason.BELOW_THRESHOLD;
-        return Reason.APPROVED;
-    }
-    /** DIAGNOSTIC: compact state + frame flags + predicted reason + what evidence would
-     * change it. For logs only; never consulted by any authorization. */
-    String explain(Frame frame) {
-        State s=states.get(frame.pair());
-        Reason r=predict(frame);
-        String state=s==null?"state=NEW":"phase="+s.phase+" episode="+s.episode+" generation="+s.episodeGeneration
-                +" separatedSamples="+s.separatedSamples+"/"+config.separatedFrames()+" pendingApproach="+s.pendingApproach
-                +" burstFrames="+s.burstFrames+" authorizationTick="+s.authorizationTick+" lastTick="+s.tick
-                +" authAge="+(s.authorizationTick<0?-1:frame.tick()-s.authorizationTick)+" quietFrames="+config.quietFrames();
-        String need=switch(r){
-            case INITIAL_CONTACT_UNKNOWN->s!=null&&s.phase==Phase.OBSERVATION_UNKNOWN
-                    ?"REARM:"+config.separatedFrames()+"_POSITIVE_SEPARATION_SAMPLES_OR_REGIONAL_DCRT_PROOF"
-                    :s!=null&&s.phase==Phase.COOLING?"REARM:POSITIVE_SEPARATION_TO_ARMED_OR_REGIONAL_DCRT_PROOF"
-                    :"FIRST_CONTACT_NEEDS_VERIFIED_APPROACH_OR_REGIONAL_DCRT_PROOF";
-            case DUPLICATE_EPISODE->"SAME_EPISODE:SEPARATION_COOLING_ARMED_OR_REGIONAL_DCRT_PROOF";
-            case APPROACH_UNVERIFIED->"VERIFIED_PRE_SOLVER_APPROACH";
-            case TARGET_UNVERIFIED->"OWNER_LOCAL_R2_TARGET";
-            case BELOW_THRESHOLD->"Q_CANDIDATE>=1";
-            default->"NONE";
-        };
-        return state+" verifiedApproach="+frame.verifiedApproach()+" reimpact="+frame.independentlyVerifiedReimpact()
-                +" separatedFrame="+frame.positivelySeparated()+" records="+frame.records().size()+" F="+frame.forcePeak()
-                +" candidateQ="+config.candidate(frame.forcePeak())+" predicted="+r+" need="+need;
-    }
-
     /** Production DCRT entry. Caller has already verified independently armed
      * regional witnesses and supplies ONLY eligible native records. The same
      * Pair state/sequence enforces one credit per tick even across regions. */
@@ -418,25 +362,6 @@ public final class GameImpactCredit {
         if(q<1)return decision(s,Reason.BELOW_THRESHOLD,frame,0);
         s.episodeGeneration=newEpisodeGeneration();s.authorizationTick=frame.tick();s.episode++;
         return decision(s,Reason.APPROVED,frame,q);
-    }
-
-    /** IDS 1.0.11 two-frame peak: the same, still unsealed Credit with its event
-     * peak raised to {@code max(F0,F1)} (saturated at MAX_GAME_F). Q is recomputed
-     * from the profile; the verified/unverified side structure is preserved.
-     * Identity, episode and generation are unchanged. Never lowers a peak and
-     * never applies to a non-credited decision. The ledger seals the result once. */
-    Decision withSealedPeak(Decision issued,double laterPeak) {
-        Objects.requireNonNull(issued);
-        if(!issued.credited()||!Double.isFinite(laterPeak)&&laterPeak!=Double.POSITIVE_INFINITY)return issued;
-        double peak=Math.min(MAX_GAME_F,Math.max(issued.peakForce(),Math.max(0,laterPeak)));
-        if(peak<=issued.peakForce())return issued;
-        double q=Math.max(issued.issuedQ(),config.candidate(peak));
-        var old=issued.allocation();
-        double a=old.sideA()>0?q*0.5:0;
-        double b=old.sideB()>0?q*0.5:0;
-        return new Decision(issued.phase(),issued.reason(),peak,q,new Allocation(a,b,q-a-b),
-                issued.episode(),issued.episodeGeneration(),issued.authorizationTick(),
-                issued.tick(),issued.policyRevision());
     }
 
     /** A proposed Credit is provisional until the region/F-plan ledger seals it.

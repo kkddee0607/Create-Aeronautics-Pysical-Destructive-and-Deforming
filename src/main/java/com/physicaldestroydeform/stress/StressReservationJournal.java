@@ -29,7 +29,7 @@ public final class StressReservationJournal {
     private static final int MAX_RAW_BYTES=64*1024*1024,COMPRESSED_FRAME=-5,COMPRESS_THRESHOLD=256*1024;
     private static final long MAX_LOGICAL_STORE_BYTES=128L*1024*1024;
     private static final int MAX_SNAPSHOT_CELLS=7*(MAX_ROOTS+4096);
-    private static final int MAGIC=0x50535452,VERSION=6;
+    private static final int MAGIC=0x50535452,VERSION=5;
     private static final int CLOSURE_HEADROOM=2048;
     private static final String CLOCK_ROLLBACK_UNUSED="STRESS_CLOCK_ROLLBACK_UNUSED";
     private enum IoPhase { ENCODE, FILE_WRITE, FILE_FORCE, ATOMIC_MOVE, DIRECTORY_FORCE, ARCHIVE }
@@ -417,11 +417,10 @@ public final class StressReservationJournal {
         var buffer=new BoundedBuffer((int)allowed);var crc=new CRC32C();
         var header=new DataOutputStream(buffer);header.writeInt(0);
         try(var out=new DataOutputStream(new CheckedOutputStream(buffer,crc))){
-            out.writeInt(MAGIC);out.writeInt(e.reservation.policy.parcelMerge()?6:e.reservation.policy.rootResponse()?5:4);out.writeUTF(REVISION);out.writeUTF(DamageModel.ALGORITHM_REVISION);
+            out.writeInt(MAGIC);out.writeInt(e.reservation.policy.rootResponse()?5:4);out.writeUTF(REVISION);out.writeUTF(DamageModel.ALGORITHM_REVISION);
             var r=e.reservation;out.writeUTF(r.creditId);out.writeLong(r.materialGeneration);out.writeLong(r.createdGameTick);
             var p=r.policy;out.writeInt(p.maxDepth());out.writeInt(p.maxNodes());out.writeInt(p.maxNodesPerTick());out.writeDouble(p.minQ());out.writeLong(p.ttlTicks());
-            if(p.rootResponse()||p.parcelMerge())out.writeBoolean(p.rootResponse()); // v5+ only; S0 canonical bytes unchanged
-            if(p.parcelMerge())out.writeBoolean(true); // v6 (stabilizerFix S2) only; v4/v5 bytes unchanged
+            if(p.rootResponse())out.writeBoolean(true); // v5 only; S0 canonical bytes unchanged
             var d=r.settings;out.writeDouble(d.minHardnessFactor());out.writeDouble(d.hardnessExponent());out.writeDouble(d.minElasticFactor());out.writeDouble(d.elasticExponent());out.writeDouble(d.damageGain());out.writeDouble(d.deformationGain());
             out.writeInt(r.seeds.size());for(var s:r.seeds){writeNode(out,s.node());out.writeDouble(s.q());out.writeBoolean(s.direction()!=null);if(s.direction()!=null){out.writeDouble(s.direction().x());out.writeDouble(s.direction().y());out.writeDouble(s.direction().z());}}
             out.writeInt(r.origins.size());for(var origin:r.origins){
@@ -497,7 +496,6 @@ public final class StressReservationJournal {
                 String id=in.readUTF();long generation=in.readLong(),tick=in.readLong();
                 Policy policy=new Policy(in.readInt(),in.readInt(),in.readInt(),in.readDouble(),in.readLong());
                 if(version>=5)policy=policy.withRootResponse(in.readBoolean());
-                if(version>=6)policy=policy.withParcelMerge(in.readBoolean());
                 var settings=new DamageModel.Settings(in.readDouble(),in.readDouble(),in.readDouble(),in.readDouble(),in.readDouble(),in.readDouble());
                 int n=count(in,MAX_ROOTS);List<Seed> seeds=new ArrayList<>();
                 for(int i=0;i<n;i++){Node node=readNode(in,version);double q=in.readDouble();Direction direction=in.readBoolean()?new Direction(in.readDouble(),in.readDouble(),in.readDouble()):null;seeds.add(new Seed(node,q,direction));}

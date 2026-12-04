@@ -607,7 +607,7 @@ public final class ContactCreditLedger {
         var out=new ArrayList<Share>(plan.shares().size());
         for(var node:plan.shares()) {
             double q=node.finalQ()*factor;
-            out.add(new Share(node.target(),q<ForcePropagation.minimumIssuedQ()?0:q));
+            out.add(new Share(node.target(),q<ForcePropagation.MIN_ISSUED_Q?0:q));
         }
         return List.copyOf(out);
     }

@@ -5,8 +5,6 @@ import com.physicaldestroydeform.diagnostics.RogTrace.Stage;
 import com.physicaldestroydeform.MaterialProperties;
 import com.physicaldestroydeform.collision.ContactCreditLedger;
 import com.physicaldestroydeform.collision.GameImpactCredit;
-import com.physicaldestroydeform.collision.ImpactAuthority;
-import com.physicaldestroydeform.collision.StabilizerSettings;
 import com.physicaldestroydeform.state.SparseStateKey;
 import com.physicaldestroydeform.world.WorldCommitCore;
 import com.physicaldestroydeform.world.WorldIntentMapper;
@@ -51,12 +49,8 @@ public final class PlotIntentMapper {
             String token=incarnation.apply(real);
             if(token==null||token.isBlank()){missingOwner+=share.q();if(RogTrace.sample(Stage.R10,"PROJECTION_INCARNATION_MISSING"))RogTrace.detail(Stage.R10,"PROJECTION_INCARNATION_MISSING","credit={} key={} Q={}",grant.id(),real,share.q());continue;}
             String applyId="PLOT:"+WorldIntentMapper.id(grant,real);
-            var direction=directions.apply(target);
-            if(StabilizerSettings.current().solomonAuthority()&&!ImpactAuthority.sealedShare(grant,share,true,direction!=null).allows(ImpactAuthority.Feature.DIRECT_DAMAGE)){
-                rejected+=share.q();continue;
-            }
             var intent=new WorldCommitCore.Intent(applyId,PlotKeyCodec.storage(real),token,
-                    share.q(),material.material(),materialGeneration,grant.tick(),grant.propagated(),material.revision(),direction);
+                    share.q(),material.material(),materialGeneration,grant.tick(),grant.propagated(),material.revision(),directions.apply(target));
             if(RogTrace.sample(Stage.R10,"CREDIT_PROJECTED"))RogTrace.detail(Stage.R10,"CREDIT_PROJECTED","credit={} applyId={} ownerLocalKey={} storageKey={} Q={} expectedIncarnation={} direction={}",grant.id(),intent.applyId(),real,intent.key(),intent.sealedQ(),intent.expectedIncarnation(),intent.deformationEvidence());
             result.add(intent);
         }
