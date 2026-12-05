@@ -204,15 +204,12 @@ public final class StressRuntime {
         { if(RogTrace.legacySlot(LogSelection.Channel.STRESS)) log.info("[PDD-STRESS-LEDGER] phase=START records={} depth={} nodes={} globalWork={} minQ={} ttl={} activeRecords={} archivedRecords={} activeBytes={} recovery=FROZEN_GRAPH_SAME_Q_STABLE_APPLY_ID",
                 journal.size(),policy.maxDepth(),policy.maxNodes(),workCap,policy.minQ(),policy.ttlTicks(),journal.activeCount(),journal.archivedCount(),journal.activeBytes()); }
     }
-    private static Policy configuredPolicy(){
-        Policy d=Policy.defaults().withRootResponse(Boolean.parseBoolean(System.getProperty("pdd.stressRootResponse","true")));
+    static Policy configuredPolicy(){
+        Policy d=Policy.defaults().withRootResponse(true).withParcelMerge(true);
         try{return new Policy(Integer.getInteger("pdd.stressDepth",d.maxDepth()),
                 Integer.getInteger("pdd.stressMaxNodes",d.maxNodes()),
                 Math.min(MAX_WORK,Integer.getInteger("pdd.stressMaxNodesPerTick",d.maxNodesPerTick())),
-                Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks(),d.rootResponse(),
-                // stabilizerFix S2 (IDS 1.0.13 §43.11): only NEW reservations in EXPERIMENTAL; old
-                // durable reservations keep the policy they were written with (journal v4/v5).
-                com.physicaldestroydeform.collision.StabilizerSettings.current().stressParcelsAuthority());}
+                Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks(),d.rootResponse(),d.parcelMerge());}
         catch(RuntimeException invalid){return d;}
     }
     private void add(Entry entry,boolean restored){

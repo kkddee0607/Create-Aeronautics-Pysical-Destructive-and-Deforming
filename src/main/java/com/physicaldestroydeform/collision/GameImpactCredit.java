@@ -15,6 +15,7 @@ import java.util.Objects;
  * No Minecraft/Sable mutable object crosses this boundary.</p>
  */
 public final class GameImpactCredit {
+    public static final int MAX_NODES_PER_SIDE = 32_768;
     public static final String POLICY_REVISION = "PDD-IDS-1.0.11/0.6.1-rootFix2-IPC-REGION-AUTHORIZATION";
     // User's 100^3 blocks * 4 mass-units/block * 10 m/s. This is a
     // GAME F index (mass * speed); without stopping time it is NOT Newtons.

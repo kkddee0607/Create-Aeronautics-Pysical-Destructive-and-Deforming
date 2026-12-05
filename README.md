@@ -1,6 +1,17 @@
-# PDD 0.6.1-pleaseFix3 — Physical Destructive and Deforming
+# PDD 0.6.1-newFix — Physical Destruction and Deforming
 
-**현재 개발 검증 후보: `0.6.1-pleaseFix3` (IDS 1.0.18 §48, 기반 IDS 1.0.17 §47 · 1.0.16 §46).** pleaseFix2 인게임 시험(Galaxy S21, NeoForge 21.1.267)에서 보고된 두 문제를 실제 경로에서 보완한다. SHADOW/병렬 평가 없음. EXPERIMENTAL에서만 작동하고 LEGACY는 그대로다. 새 물리 문턱 없음(1/32, 0.15, K=4, 30° 영역 허용각 재사용).
+IDS 1.0.19 이행 중인 개발 소스다. 기본 Sable 2.0.6에서 서버 시작 시
+`[PDD-NCB] status=SOURCE_UNAVAILABLE`가 출력된다. 이 배포본은 충돌로 신규 피해를 발생시키지 않는다.
+이미 저장된 피해 상태, 진행 중인 응력 예약과 World/Plot 커밋의 복구 경로는 계속 실행한다.
+
+- Java 21에서 `./gradlew clean test --no-daemon` 및 `./gradlew build --no-daemon`을 실행한다.
+- JAR 경로는 `build/libs/physical-destroy-deform-0.6.1-newFix.jar`다.
+- 기존 테스트 서버에 이 버전의 PDD만 설치한 뒤 서버 폴더에서 `bash /path/to/scripts/run-newfix-server.sh 21.1.267`로 시작한다. 버전 인수는 실제 설치한 NeoForge 버전에 맞춘다.
+- [현행 설계](docs/PDD-1.0.19-Integrated-Design-Specification.md) · [검증 결과와 남은 작업](docs/verification/PDD-0.6.1-newFix.md)
+
+## 이전 개발 이력
+
+**이전 개발 검증 후보: `0.6.1-pleaseFix3` (IDS 1.0.18 §48, 기반 IDS 1.0.17 §47 · 1.0.16 §46).** pleaseFix2 인게임 시험(Galaxy S21, NeoForge 21.1.267)에서 보고된 두 문제를 실제 경로에서 보완한다. SHADOW/병렬 평가 없음. EXPERIMENTAL에서만 작동하고 LEGACY는 그대로다. 새 물리 문턱 없음(1/32, 0.15, K=4, 30° 영역 허용각 재사용).
 - **미끄러지는 동안 마찰 중인 정적 블록에 F 승인 → `normalSeparation` (§48.1):** GLS gap 시계열과 단일 PRE SAT 보조 증명이 *임의 축* SAT 분리를 인정해, 바닥과 같은 높이로 맞닿아 미끄러지는 블록이 다음 블록으로 넘어가는 접선 거리를 "분리 후 접근"으로 계산했다(PRE 속도에는 중력분이 있어 선속도 게이트도 통과). 이제 새 충돌 권한을 주는 분리는 **접촉 법선 축**(Native 법선 또는 그 30° 이내 상자 면 축)에서만 측정한다. 바닥→벽, 벽→바닥 충돌은 법선 방향 접근이라 그대로 승인된다.
 - **접촉 중(접지) Plot에 다른 Plot이 충돌하면 거절 → `capOmission` (§48.2):** 접지 Plot의 World 접촉 기록이 Native poll 상한(100)을 채우면(시험 로그 47.8%) 첫 충돌 틱의 Plot–Plot 기록이 잘리고, 다음 틱 기록은 `CONTACT_BEGAN_PREVIOUS_TICK`으로 거절되었다. 이제 첫 접촉 틱부터 기록 틱 직전까지 **모든 poll이 포화**였고 **그 Pair의 기록이 그 사이 하나도 없을 때만** 그 규칙을 면제한다. 분리 증명, 마지막 Credit 이후 1회 지급, 2틱 재무장 인증, 기하 접근 속도는 그대로 요구한다.
 - 롤백 스위치: 기존 6개 + `-Dpdd.pleasefix.normalSeparation=false`, `-Dpdd.pleasefix.capOmission=false`.

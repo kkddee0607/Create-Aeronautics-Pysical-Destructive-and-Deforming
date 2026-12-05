@@ -4,9 +4,7 @@
   "package": "com.physicaldestroydeform.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "RapierCollisionTelemetryMixin",
-    "SableUniversalCallbackMixin",
-    "SableStepSnapshotMixin",
+    "PlotPhysicsProbeMixin",
     "WorldBlockReplacementMixin",
     "SableAssemblyLineageMixin",
     "SableHeatMapSafetyAccessor",

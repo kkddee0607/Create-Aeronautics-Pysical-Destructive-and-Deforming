@@ -31,7 +31,6 @@ class SolomonSolveTest {
     @Test void attestedButNotOperatorApprovedCannotAuthorize(){var s=new RootFix3Settings(RootFix3Mode.EXPERIMENTAL,.001,.04,.01,.01,true,true,true,true,false);var e=new RootFix3Evaluator(s,false,StabilizerSettings.defaults(s.mode()));assertFalse(e.authorityThresholds());}
     @Test void actualSatRetainsOriginalGapThreshold(){var axis=new FrameMath.Vec(1,0,0);assertTrue(DcrtContactBatch.positiveSatGap(new ContactGeometryProof.Result(ContactGeometryProof.Status.SEPARATED,.04,axis,1,"TEST")));assertFalse(DcrtContactBatch.positiveSatGap(new ContactGeometryProof.Result(ContactGeometryProof.Status.SEPARATED,1d/32,axis,1,"TEST")));assertFalse(DcrtContactBatch.positiveSatGap(new ContactGeometryProof.Result(ContactGeometryProof.Status.UNKNOWN,1,axis,1,"TEST")));}
     @Test void hashCollisionIsNotTokenIdentity(){var a=ImpactToken.of(PAIR,"Aa",1,10,0);var b=ImpactToken.of(PAIR,"BB",1,10,0);assertNotEquals(0,a.compareTo(b));}
-    @Test void positiveMicroSharesUseExistingFixedDamageOnlyInActualMode(){var old=StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.EXPERIMENTAL));try{assertEquals(0,ForcePropagation.minimumIssuedQ());StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));assertEquals(1,ForcePropagation.minimumIssuedQ());}finally{StabilizerSettings.override(old);}}
     @Test void contradictoryAngularSamplesCannotCertifyFrame(){
         var a=new StabilizerMotion.AngularFrameEvidence();
         for(int i=0;i<40;i++)a.add(new KinematicCheck.Result(.025,1,1,0,0,0,1,0,1,KinematicCheck.AngularFit.WORLD,null));
@@ -51,7 +50,7 @@ class SolomonSolveTest {
             assertEquals(.5,r.shares().getFirst().finalQ(),1e-9);
             StabilizerSettings.override(StabilizerSettings.defaults(RootFix3Mode.LEGACY));
             var legacy=DuperFixPropagationTest.plan(Set.of("0,0,0"),7,new FrameMath.Vec(1,0,0),new ArrayList<>());
-            assertEquals(0,legacy.finalQ(),0);assertEquals(.5,legacy.audit().thresholdDiscardQ(),1e-9);
+            assertEquals(.5,legacy.finalQ(),1e-9);assertEquals(0,legacy.audit().thresholdDiscardQ(),0);
         }finally{StabilizerSettings.override(old);}
     }
     @Test void multiFaceExactPathKeepsTheKnownWideSurface(){

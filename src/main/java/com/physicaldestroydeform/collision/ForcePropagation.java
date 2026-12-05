@@ -23,11 +23,9 @@ import java.util.function.Function;
 public final class ForcePropagation {
     // 128 truncated a radius-3.5 Plot and a small patch of terrain. The bound
     // still prevents unbounded work on huge connected World colliders.
-    public static final int MAX_NODES_PER_SIDE = 32_768;
+    public static final int MAX_NODES_PER_SIDE = GameImpactCredit.MAX_NODES_PER_SIDE;
     public static final double MIN_REMAINING_F = 1.0 / 256.0;
     public static final double MIN_PROPAGATED_F = 1.0;
-    public static final double MIN_ISSUED_Q = 1.0;
-    static double minimumIssuedQ(){return StabilizerSettings.current().solomonAuthority()?0:MIN_ISSUED_Q;}
     private static final int[][] DIRECTIONS = {{-1,0,0},{0,-1,0},{0,0,-1},{0,0,1},{0,1,0},{1,0,0}};
     private static final Comparator<GameImpactCredit.Target> TARGET_ORDER =
             Comparator.comparing(GameImpactCredit.Target::localBlock)
@@ -610,7 +608,6 @@ public final class ForcePropagation {
             candidateQ+=n.rawQ;
             double pathDiscount=n.rawQ-n.finalQ;
             dampedQ+=pathDiscount;
-            if(n.finalQ<minimumIssuedQ()){discardQ+=n.finalQ;n.finalQ=0;}
             finalQ+=n.finalQ;
             shares.add(new Share(n.target,n.localF,n.rawQ,n.finalQ,n.depth,n.elasticity));
             if(RogTrace.sample(Stage.R06,"NODE_SETTLED"))RogTrace.detail(Stage.R06,"NODE_SETTLED","target={} layer={} incomingF={} localF={} forwardedF={} dampedF={} discardedF={} rawQ={} finalQ={} elasticity={} decision={}",n.target,n.depth,n.incoming,n.localF,n.forwarded,n.damped,n.discarded,n.rawQ,n.finalQ,n.elasticity,n.decision);

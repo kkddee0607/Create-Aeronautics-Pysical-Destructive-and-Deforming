@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-pleaseFix3'
+version = '0.6.1-newFix'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -50,7 +50,6 @@ sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
 tasks.named('test', Test).configure {
     useJUnitPlatform()
     systemProperty 'pdd.rootfix3.mode', 'LEGACY' // historical fixtures; actual-mode fixtures override explicitly
-    // Regression fixtures explicitly exercise the opt-in observation path; production defaults OFF.
     systemProperty 'pdd.logs', 'contact,force,commit,stress,copycat' 
     reports.junitXml.required = true
     afterSuite { descriptor, result ->
@@ -66,7 +65,6 @@ tasks.named('test', Test).configure {
 }
 jar {
     // Preserve the 0.6.1 save schema; display the fix release in the JAR and NeoForge mods list.
-    // pleaseFix (IDS 1.0.16 §46) changes no save format.
     archiveClassifier.set('')
     manifest {
         attributes([
@@ -74,196 +72,30 @@ jar {
             'Specification-Version': '0.6.1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'PDD-Revision': '0.6.1-pleaseFix3'
+            'PDD-Revision': project.version
         ])
     }
 }
 
-// Same focused regression fixtures in separate JVMs; never replace the full test gate.
-['duoDcrtTest':'native,contact,force,stress,commit,copycat', 'duoDcrtLogOffTest':'off'].each { taskName, channels ->
-    tasks.register(taskName, Test) {
-        group = 'verification'
-        description = "DCRT regression fixtures with pdd.logs=${channels}"
-        dependsOn tasks.named('testClasses')
-        testClassesDirs = sourceSets.test.output.classesDirs
-        classpath = sourceSets.test.runtimeClasspath
-        useJUnitPlatform()
-        systemProperty 'pdd.rootfix3.mode', 'LEGACY'
-        systemProperty 'pdd.logs', channels
-        systemProperty 'pdd.diagnostics.mode', 'DEBUG'
-        filter {
-            ['collision.RootFix3ContinuityTest', 'collision.RootFix3InfrastructureTest', 'collision.RootFix3FixScenarioTest', 'collision.RootFix3Fix2RegressionTest', 'collision.RootFix3Fix3RegressionTest', 'collision.RootFix3LatestMainDefectTest', 'collision.RootFixRogFixDiagnosticsTest', 'diagnostics.RootFixRogFixLedgerTest', 'collision.RootFix2IpcTest', 'collision.RootFixFeatureTest', 'collision.ForcePropagationTest', 'stress.RootFixStressPolicyTest', 'stress.StressPropagationTest', 'collision.NativeFixTest', 'collision.DuoDcrtFix2Test', 'collision.SecondaryContactPolicyTest', 'collision.VerifiedContactGraphTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuoDcrtFixTest', 'collision.DuoMoreFixRegionTest', 'collision.DuoFixRegionTest',
-             'collision.AstraFixContactPatchTest', 'collision.DuperFixPropagationTest', 'collision.GameImpactCreditTest', 'collision.FullSurfaceForceBudgetTest',
-             'diagnostics.NativeCollisionTelemetryTest', 'diagnostics.LogSelectionTest', 'diagnostics.RogTraceTest',
-             'diagnostics.ObservingCollisionCallbackTest', 'stress.DuoDcrtStressGateTest', 'stress.AstraFixStressRepairTest',
-             'collision.StabilizerContactBatchTest', 'collision.ContactGeometryProofTest', 'collision.ImpactAuthorityTest', 'collision.StabilizerMotionTest',
-             'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'stress.StabilizerStressParcelTest', 'diagnostics.StabilizerLogStartupTest', 'collision.SolomonSolveTest',
-             'collision.PleaseFixTest'].each {
-                includeTestsMatching "com.physicaldestroydeform.${it}"
-            }
-        }
-        reports.junitXml.required = true
-        testLogging { events 'failed', 'skipped'; exceptionFormat = 'full' }
-    }
-}
 
-// Full gate plus identical focused fixtures in independent diagnostics JVMs.
-tasks.register('duoDcrtFix2Check') {
+// Run the active propagation and durable reservation fixtures with diagnostics disabled too.
+tasks.register('newFixQuietTest', Test) {
     group = 'verification'
-    description = 'Full regression and focused DCRT diagnostics ON/OFF checks'
-    dependsOn tasks.named('test'), tasks.named('duoDcrtTest'), tasks.named('duoDcrtLogOffTest')
-}
-
-// Full existing regression plus focused NativeFix fixtures under diagnostics ON/OFF.
-tasks.register('nativeFixCheck') {
-    group = 'verification'
-    description = 'NativeFix full regression and focused diagnostic JVMs'
-    dependsOn tasks.named('duoDcrtFix2Check')
-}
-
-// NativeFix2 extends the existing full and focused regression gate.
-tasks.register('nativeFix2Check') {
-    group = 'verification'
-    description = 'NativeFix2 full regression and focused diagnostics ON/OFF checks'
-    dependsOn tasks.named('nativeFixCheck')
-}
-
-// The build gate includes the existing full suite and both diagnostic modes.
-tasks.register('rootFixCheck') {
-    group = 'verification'
-    description = 'rootFix full regression and diagnostic ON/OFF verification'
-    dependsOn tasks.named('nativeFix2Check')
-}
-
-// Read-only static contracts (release metadata, JUnit inventory, live DCRT/IPC wiring).
-// They augment, never replace, compileJava/compileTestJava/JUnit. Requires python3 (present on ubuntu-latest).
-['pddReleaseContract':'scripts/check-duperfix-contract.py', 'pddWiringContract':'scripts/check-superfix-assertions.py'].each { taskName, script ->
-    tasks.register(taskName, Exec) {
-        group = 'verification'
-        description = "Static source contract: ${script}"
-        workingDir = rootDir
-        commandLine 'python3', script
-    }
-}
-
-// rootFix2 (IDS 1.0.11 IPC): full + focused ON/OFF regression and the static contracts.
-tasks.register('rootFix2Check') {
-    group = 'verification'
-    description = 'rootFix2 IPC full regression, diagnostic ON/OFF fixtures and static contracts'
-    dependsOn tasks.named('rootFixCheck'), tasks.named('pddReleaseContract'), tasks.named('pddWiringContract')
-}
-// rootFix-rogFix: diagnostics-only release. Same full/focused/static gate plus the
-// new diagnostic fixtures (already in the focused ON/OFF JVMs above).
-tasks.register('rootFixRogFixCheck') {
-    group = 'verification'
-    description = 'rootFix-rogFix diagnostics: full regression, ON/OFF fixtures and static contracts'
-    dependsOn tasks.named('rootFix2Check')
-}
-tasks.named('check') { dependsOn tasks.named('rootFixRogFixCheck') }
-
-// rootFix3 preserves the original complete full/focused/static gates; these are added fixtures.
-tasks.register('rootFix3Check') {
-    group = 'verification'
-    description = 'rootFix3 continuous PRE proof and actual continuous-proof regression checks'
-    dependsOn tasks.named('rootFixRogFixCheck')
-}
-tasks.named('check') { dependsOn tasks.named('rootFix3Check') }
-
-// rootFix3-fix: same full/focused/static gate; RootFix3FixScenarioTest and
-// RootFix3LatestMainDefectTest also run in the focused diagnostics ON/OFF JVMs above.
-tasks.register('rootFix3FixCheck') {
-    group = 'verification'
-    description = 'rootFix3-fix continuous PRE proof corrections, diagnostics and the complete existing gate'
-    dependsOn tasks.named('rootFix3Check')
-}
-tasks.named('check') { dependsOn tasks.named('rootFix3FixCheck') }
-
-// stabilizerFix (IDS 1.0.13 §43): per-region Native evaluation, SAT geometry, candidate-interval
-// normal, diagonal faces, F/Q ledger, S2 stress parcels and mode gating. Same complete
-// full/focused/static gate; the Stabilizer* fixtures also run in the focused ON/OFF JVMs above.
-tasks.register('stabilizerFixCheck') {
-    group = 'verification'
-    description = 'stabilizerFix: complete existing gate plus stabilizer fixtures in diagnostics ON/OFF JVMs'
-    dependsOn tasks.named('rootFix3FixCheck')
-}
-tasks.named('check') { dependsOn tasks.named('stabilizerFixCheck') }
-
-// SolomonSolve: preserve prior compatibility and callback contracts.
-tasks.register('solomonSolveCheck') {
-    group = 'verification'
-    description = 'SolomonSolve full, focused diagnostics ON/OFF and static contracts'
-    dependsOn tasks.named('stabilizerFixCheck')
-}
-tasks.named('check') { dependsOn tasks.named('solomonSolveCheck') }
-
-// Current release: all tests, both diagnostic JVMs and both source contracts remain mandatory.
-tasks.register('solomonSolve2Check') {
-    group = 'verification'
-    description = 'SolomonSolve2 release gate: real-path tests and retired simulation checks'
-    dependsOn tasks.named('solomonSolveCheck')
-}
-tasks.named('check') { dependsOn tasks.named('solomonSolve2Check') }
-
-// The historical fixtures run in LEGACY, but the current actual-mode contract
-// must also run in a fresh JVM with EXPERIMENTAL explicitly selected.
-tasks.register('solomonSolve2ActualTest', Test) {
-    group = 'verification'
-    description = 'Actual-mode regression in a separate JVM'
     dependsOn tasks.named('testClasses')
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
-    systemProperty 'pdd.rootfix3.mode', 'EXPERIMENTAL'
-    systemProperty 'pdd.logs', 'ALL'
+    systemProperty 'pdd.logs', 'off'
     filter {
-        ['collision.SolomonSolveTest', 'collision.StabilizerSettingsTest', 'collision.StabilizerNormalFaceTest', 'diagnostics.StabilizerLogStartupTest',
-         'collision.PleaseFixTest'].each {
-            includeTestsMatching "com.physicaldestroydeform.${it}"
-        }
+        includeTestsMatching 'com.physicaldestroydeform.collision.NativeImpactBudgetTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.DuperFixPropagationTest'
+        includeTestsMatching 'com.physicaldestroydeform.stress.StabilizerStressParcelTest'
     }
-    reports.junitXml.required = true
-    testLogging { events 'failed', 'skipped'; exceptionFormat = 'full' }
 }
-tasks.named('solomonSolve2Check') { dependsOn tasks.named('solomonSolve2ActualTest') }
+tasks.named('check') { dependsOn tasks.named('newFixQuietTest') }
 
-// pleaseFix (IDS 1.0.16 §46): GLS, region isolation, Native-cap ARMED retention and partial
-// bilateral components are ACTUAL EXPERIMENTAL paths (no shadow). The whole historical gate stays
-// mandatory; the bilateral/surface/region fixtures additionally run in a fresh EXPERIMENTAL JVM
-// so the default production mode is exercised on the same geometry as LEGACY.
-tasks.register('pleaseFixActualTest', Test) {
+tasks.register('newFixSourceCheck', Exec) {
     group = 'verification'
-    description = 'pleaseFix actual-mode (EXPERIMENTAL) surface, region and GLS regression in a separate JVM'
-    dependsOn tasks.named('testClasses')
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    useJUnitPlatform()
-    systemProperty 'pdd.rootfix3.mode', 'EXPERIMENTAL'
-    systemProperty 'pdd.logs', 'contact,force,commit,stress'
-    filter {
-        ['collision.PleaseFixTest', 'collision.SolomonSolveTest', 'collision.SuperFixBilateralSurfaceTest', 'collision.DuperFixBilateralSurfaceTest',
-         'collision.FinalFixContactSurfaceTest', 'collision.FinalLastFixSurfaceTest', 'collision.OriginFixSurfaceTest', 'collision.RogFixSurfaceTest',
-         'collision.DuoFixRegionTest', 'collision.DuoMoreFixRegionTest', 'collision.RegionalContactProofTest', 'collision.SableContactRegionsTest', 'collision.RootFix3FixScenarioTest', 'collision.RootFix3InfrastructureTest'].each {
-            includeTestsMatching "com.physicaldestroydeform.${it}"
-        }
-        // IDS 1.0.16 §46.5 deliberately replaces the all-or-nothing component publication in
-        // EXPERIMENTAL only. These LEGACY policy methods are NOT modified: they keep running in the
-        // LEGACY `test` JVM. Each has an EXPERIMENTAL counterpart in PleaseFixTest (verified-pairs-only,
-        // unknown cell never paired, closed components and Native evidence kept, frontier reserved).
-        ['collision.OriginFixSurfaceTest.overflowNeverPublishesAnIncompleteSurface',            // -> experimentalOverflowPublishesOnlyVerifiedPairsAndReservesTheFrontier
-         'collision.OriginFixSurfaceTest.failedExpansionDoesNotIntroduceAnyPendingSeeds',       // -> experimentalFailedExpansionKeepsExistingEvidenceAndAddsOnlyVerifiedPairs
-         'collision.DuperFixBilateralSurfaceTest.interruptedBudgetNeverPaysAPartialUnverifiedFace', // -> experimentalInterruptedBudgetPaysOnlyVerifiedPairs
-         'collision.FinalFixContactSurfaceTest.incompleteFirstComponentMustNotPublishPartialFace', // -> experimentalIncompleteFirstComponentPublishesOnlyVerifiedPairs
-         'collision.FinalFixContactSurfaceTest.laterBudgetOverflowCannotDiscardEarlierCompleteComponent', // -> experimentalLaterOverflowKeepsTheEarlierClosedComponent
-         'collision.FinalFixContactSurfaceTest.unknownExteriorCannotBeCachedAsKnownNoncontact', // -> experimentalUncertainExteriorIsNeverPublishedOrCachedAsNoncontact
-         'collision.SuperFixBilateralSurfaceTest.unknownShapeEvidenceMustNotReplaceACertifiedNativeCornerPair' // -> experimentalUnknownShapeKeepsTheCertifiedNativeCornerPairs
-        ].each { excludeTestsMatching "com.physicaldestroydeform.${it}" }
-    }
-    reports.junitXml.required = true
-    testLogging { events 'failed', 'skipped'; exceptionFormat = 'full' }
+    commandLine 'python3', 'scripts/check-newfix-contract.py'
 }
-tasks.register('pleaseFixCheck') {
-    group = 'verification'
-    description = 'pleaseFix release gate: complete historical gate plus the EXPERIMENTAL actual-path JVM'
-    dependsOn tasks.named('solomonSolve2Check'), tasks.named('pleaseFixActualTest')
-}
-tasks.named('check') { dependsOn tasks.named('pleaseFixCheck') }
+tasks.named('check') { dependsOn tasks.named('newFixSourceCheck') }

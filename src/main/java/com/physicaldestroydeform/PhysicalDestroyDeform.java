@@ -2,19 +2,11 @@ package com.physicaldestroydeform;
 
 import com.physicaldestroydeform.diagnostics.LogSelection;
 import com.physicaldestroydeform.diagnostics.RogTrace;
-
-
 import com.physicaldestroydeform.diagnostics.RogTrace.Stage;
-import com.physicaldestroydeform.collision.RealFixRuntimeBridge;
 import com.physicaldestroydeform.stress.StressRuntime;
-import com.physicaldestroydeform.collision.SableFrameCapture;
-import com.physicaldestroydeform.diagnostics.AcceptanceReport;
 import com.physicaldestroydeform.diagnostics.RuntimeDiagnostics;
 import com.physicaldestroydeform.diagnostics.RuntimeDiagnostics.Phase;
-import com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry;
 import com.physicaldestroydeform.diagnostics.PddDiagnostics;
-import com.physicaldestroydeform.diagnostics.RawObservationDispatcher;
-import com.physicaldestroydeform.diagnostics.SableContactQueue;
 import com.physicaldestroydeform.material.MaterialRegistry;
 import com.physicaldestroydeform.material.TargetMaterials;
 import com.physicaldestroydeform.world.WorldCommitService;
@@ -34,25 +26,18 @@ import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * IDS 1.0.5-A: consume Sable's unchanged native post-effect records and
- * original non-null special callbacks. No block, force, or solver mutation.
- */
+/** Server lifecycle for materials, recovery and bounded commit services. */
 @Mod(PhysicalDestroyDeform.MOD_ID)
 public final class PhysicalDestroyDeform {
     public static final String MOD_ID = "physical_destroy_deform";
-    public static final String BUILD_VERSION = "0.6.1-pleaseFix3";
+    public static final String BUILD_VERSION = "0.6.1-newFix";
     private static final Logger LOGGER = LoggerFactory.getLogger(PhysicalDestroyDeform.class);
-    private final AcceptanceReport acceptanceReport = new AcceptanceReport();
-    private final RealFixRuntimeBridge bridge = new RealFixRuntimeBridge();
     private final RuntimeDiagnostics runtimeDiagnostics=new RuntimeDiagnostics();
     private MinecraftServer activeServer;
     private boolean mutationHalted;
     private WorldCommitService worldCommit;
     private PlotCommitService plotCommit;
     private StressRuntime stress;
-    private long lastNative, lastCallbacks, lastNativeDropped, lastCallbackDropped;
-    private int ticks;
 
     public PhysicalDestroyDeform() {
         NeoForge.EVENT_BUS.addListener(this::onServerStarted);
@@ -60,9 +45,7 @@ public final class PhysicalDestroyDeform {
         NeoForge.EVENT_BUS.addListener(this::onServerStopped);
         NeoForge.EVENT_BUS.addListener(this::onServerTick);
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
-        LOGGER.info("[PDD-DIAG] INIT modId={} version={} releaseSpec=IDS-1.0.10 policyMath=IDS-1.0.7 source=SABLE_ORIGINAL_POST_EFFECT " +
-                "target=NATIVE_OWNER_LOCAL_DIRECT_CERTIFIED_BILATERAL_OPTIONAL state=DCRT_CONSERVATIVE_REGION_LEDGER " +
-                "worldMutation=WORLD_STATIC_ONLY plotMutation=SABLE_PLOT",MOD_ID,BUILD_VERSION);
+        LOGGER.info("[PDD] modId={} version={} design=IDS-1.0.19", MOD_ID, BUILD_VERSION);
         PddDiagnostics.runModelSelfTest(LOGGER);
     }
 
@@ -70,12 +53,8 @@ public final class PhysicalDestroyDeform {
         // A new integrated server may reuse the same JVM; discard prior session diagnostics.
         activeServer=event.getServer();
         mutationHalted=false;
-        acceptanceReport.start();
-        ticks=0;
         RogTrace.start();
         runtimeDiagnostics.reset(reportNow());
-        lastNative=NativeCollisionTelemetry.total();lastCallbacks=SableContactQueue.total();
-        lastNativeDropped=NativeCollisionTelemetry.dropped();lastCallbackDropped=SableContactQueue.dropped();
         TargetMaterials.clearSession();
         PlotPhysicsProbe.clear();
         LOGGER.info("[PDD-SESSION] phase=START serverIdentity={} mode={} logs={}",System.identityHashCode(activeServer),com.physicaldestroydeform.diagnostics.DiagnosticMode.current(),LogSelection.summary());
@@ -86,28 +65,22 @@ public final class PhysicalDestroyDeform {
         var catwalk=net.minecraft.resources.ResourceLocation.tryParse("copycats:copycat_catwalk");
         if(catwalk!=null){ if(RogTrace.legacySlot(LogSelection.Channel.COPYCAT)) LOGGER.info("[PDD-COPYCAT] phase=REGISTRY id={} blockRegistered={} itemRegistered={} authority=NONE",
                 catwalk,net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(catwalk),net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(catwalk)); }
-        LOGGER.info("[PDD-ROOTFIX3] phase=START {} modeLockedUntilRestart=true",bridge.rootFix3Status());
         LOGGER.info("[PDD-LOGS] phase=START {}",LogSelection.startupReport());
-        LOGGER.info("[PDD-STABILIZER] phase=START {}",com.physicaldestroydeform.collision.StabilizerSettings.current().summary());
-        LOGGER.info("[PDD-PLEASEFIX] phase=START {}",com.physicaldestroydeform.collision.PleaseFixSettings.summary());
-        bridge.startSession(LOGGER);
         try {
             worldCommit=new WorldCommitService(event.getServer(),
                     com.physicaldestroydeform.DamageModel.Settings.fromSystemProperties(),LOGGER);
-            bridge.setWorldCommitService(worldCommit);
         }catch(java.io.IOException|RuntimeException unsafeJournal){
             // Never switch on World mutations without an initialized durable journal.
-            worldCommit=null;bridge.setWorldCommitService(null);
+            worldCommit=null;
             LOGGER.error("[PDD-SAVE] phase=START status=DISABLED reason=JOURNAL_INIT_FAILED " +
                     "worldMutation=OFF",unsafeJournal);
         }
         try {
             plotCommit=new PlotCommitService(event.getServer(),
                     DamageModel.Settings.fromSystemProperties(),LOGGER);
-            bridge.setPlotCommitService(plotCommit);
             WorldBlockMutationTracker.attachPlot(plotCommit);
         }catch(java.io.IOException|RuntimeException unsafePlotJournal){
-            plotCommit=null;bridge.setPlotCommitService(null);
+            plotCommit=null;
             WorldBlockMutationTracker.attachPlot(null);
             LOGGER.error("[PDD-PLOT] phase=START status=DISABLED reason=JOURNAL_INIT_FAILED " +
                     "plotMutation=OFF worldMutation=UNCHANGED",unsafePlotJournal);
@@ -117,7 +90,6 @@ public final class PhysicalDestroyDeform {
             stress=new StressRuntime(event.getServer(),worldCommit,plotCommit,LOGGER);
         }catch(java.io.IOException|RuntimeException unsafeStressJournal){
             // Do not execute pending origins without their reservation hold/recovery contract.
-            bridge.setWorldCommitService(null);bridge.setPlotCommitService(null);
             LineageRecovery.clear();
             cleanup("world",()->{if(worldCommit!=null)try{worldCommit.stop();}finally{worldCommit=null;}});
             cleanup("plot",()->{if(plotCommit!=null)try{plotCommit.stop();}finally{plotCommit=null;}});
@@ -125,13 +97,9 @@ public final class PhysicalDestroyDeform {
             WorldBlockMutationTracker.attachPlot(null);
             LOGGER.error("[PDD-STRESS-LEDGER] phase=START status=HALTED reason=JOURNAL_INIT_FAILED mutations=OFF",unsafeStressJournal);
         }
-        LOGGER.info("[PDD-0.6.1] phase=START revision=0.6.1-pleaseFix3 CONTACT_ELASTIC_ALPHA04_PERSISTENT_CONTACT bridge=READ_ONLY nativeScalar=GAME_FORCE_PROXY " +
-                "newNativeABI=NOT_REQUIRED customNullCallback=DISABLED faceRecovery=EXACT_PLUS_PAIRED_LOCAL_GAME_PATCH worldMutation={} plotMutation={} ",
-                worldCommit==null?"DISABLED":"WORLD_STATIC_ONLY",plotCommit==null?"DISABLED":"SABLE_PLOT");
+        LOGGER.warn("[PDD-NCB] status=SOURCE_UNAVAILABLE reason=NO_VERIFIED_NATIVE_CONTACT_ABI collisionDamage=OFF");
     }
-    /** rootFix3-fix operator log marker: {@code /pdd mark <label>} (permission 2). Logging
-     * only: a marker line plus the rootFix3 counters accumulated since the previous marker,
-     * so each in-game test segment can be read from its own START/END delta. */
+    /** Mark an in-game test interval in the server log. */
     private void onRegisterCommands(RegisterCommandsEvent event) {
         event.getDispatcher().register(net.minecraft.commands.Commands.literal("pdd")
                 .requires(source->source.hasPermission(2))
@@ -142,7 +110,6 @@ public final class PhysicalDestroyDeform {
                                     var server=context.getSource().getServer();
                                     long tick=server==null?-1:server.getTickCount();
                                     LOGGER.info("[PDD-MARK] label=\"{}\" serverTick={} by={}",label,tick,context.getSource().getTextName());
-                                    bridge.rootFix3Mark(label,tick);
                                     context.getSource().sendSuccess(()->net.minecraft.network.chat.Component.literal("[PDD] mark "+label+" @tick "+tick),true);
                                     return 1;
                                 }))));
@@ -160,17 +127,9 @@ public final class PhysicalDestroyDeform {
         clean&=cleanup("world",()->{if(worldCommit!=null)try{worldCommit.stop();}finally{worldCommit=null;}});
         WorldBlockMutationTracker.attach(null);WorldBlockMutationTracker.attachPlot(null);
         clean&=cleanup("plot",()->{if(plotCommit!=null)try{plotCommit.stop();}finally{plotCommit=null;}});
-        LOGGER.info("[PDD-ROOTFIX3] phase=STOP {}",bridge.rootFix3Summary());
-        LOGGER.info("[PDD-STABILIZER] phase=STOP {}",com.physicaldestroydeform.collision.NativeEffectDirection.intervalSummary());
-        clean&=cleanup("rootfix3-ledger",()->bridge.rootFix3Report("STOP"));
-        clean&=cleanup("bridge",bridge::clear);
         clean&=cleanup("material-cache",TargetMaterials::clearSession);
         clean&=cleanup("material-registry",MaterialRegistry::clear);
-        clean&=cleanup("native-intake",()->NativeCollisionTelemetry.drain());
         clean&=cleanup("plot-probe",PlotPhysicsProbe::clear);
-        clean&=cleanup("callback-intake",()->SableContactQueue.drain());
-        clean&=cleanup("frame-capture",SableFrameCapture::clear);
-        clean&=cleanup("acceptance",acceptanceReport::close);
         RogTrace.stop();
         activeServer=null;
         runtimeDiagnostics.reset(reportNow());
@@ -189,7 +148,6 @@ public final class PhysicalDestroyDeform {
         if(worldCommit!=null)worldCommit.lineageFault(failure);
         if(plotCommit!=null)plotCommit.lineageFault(failure);
         LineageRecovery.clear();
-        bridge.setWorldCommitService(null);bridge.setPlotCommitService(null);
         WorldBlockMutationTracker.attach(null);WorldBlockMutationTracker.attachPlot(null);
         LOGGER.error("[PDD-SESSION] phase=HALT mutations=OFF reason=COMMIT_FAULT wal=RETAINED",failure);
     }
@@ -229,31 +187,6 @@ public final class PhysicalDestroyDeform {
         NativeLineageTransfer.expire();
         LineageRecovery.tick(event.getServer());
         recordPhase(Phase.LINEAGE,phaseStart);
-        phaseStart=perfNow();
-        // Snapshot and native inputs are consumed exactly once on the server tick.
-        // The Sable return array has already been handed back unchanged by Mixin.
-        var callbacks=SableContactQueue.drain();
-        var nativeEffects=NativeCollisionTelemetry.drain();
-        var preHistory=SableFrameCapture.drainPreHistory();
-        SableFrameCapture.releaseEndedFrames(event.getServer(),event.getServer().getTickCount());
-        if(RogTrace.sample(Stage.R01,"DRAIN"))RogTrace.detail(Stage.R01,"DRAIN","nativeRecords={} callbacks={} preFrames={} nativeDropped={} callbackDropped={} nativeMalformed={} preHistoryDropped={} capSaturatedPolls={}",nativeEffects.size(),callbacks.size(),preHistory.size(),NativeCollisionTelemetry.dropped(),SableContactQueue.dropped(),NativeCollisionTelemetry.malformed(),SableFrameCapture.preHistoryDropped(),NativeCollisionTelemetry.nativeCapSaturatedPolls());
-        recordPhase(Phase.CAPTURE,phaseStart);
-        long bridgeStart=perfNow();
-        try {
-            bridge.tick(event.getServer(),callbacks,nativeEffects,preHistory,LOGGER);
-        } catch (RuntimeException invalid) {
-            // Never let a diagnostic bridge disrupt the physics/game tick.
-            LOGGER.error("[PDD-0.6.0] phase=BRIDGE_EXCEPTION reason={} nativeEffects={} " +
-                    "callbacks={} Q=0 worldMutation=OFF",invalid.getClass().getName(),
-                    nativeEffects.size(),callbacks.size(),invalid);
-        } finally {
-            RogTrace.clearContext();
-            long bridgeEnd=perfNow();
-            if(PERF_LOGS){runtimeDiagnostics.recordBridge(bridgeEnd-bridgeStart);runtimeDiagnostics.recordPhase(Phase.BRIDGE,bridgeEnd-bridgeStart);}
-            long dispatchStart=perfNow();
-            try{RawObservationDispatcher.dispatch(callbacks);}
-            finally{recordPhase(Phase.DISPATCH,dispatchStart);}
-        }
         checkReceiptHealth();
         phaseStart=perfNow();
         try{if(!mutationHalted&&stress!=null)stress.tick();}
@@ -281,20 +214,5 @@ public final class PhysicalDestroyDeform {
         }
         }finally{recordPhase(Phase.PLOT_COMMIT,phaseStart);}
         checkReceiptHealth();
-        if(++ticks%100!=0)return;
-        acceptanceReport.log(LOGGER);
-        { if(RogTrace.legacySlot(LogSelection.Channel.CONTACT)) LOGGER.info("[PDD-OBS] phase=SUMMARY physicsSnapshots={} nativeRecords={} callbackRecords={} " +
-                "nativeDropped={} callbackDropped={} nativeMalformed={} nativeCapSaturatedPolls={} sourceTruncation=UNVERIFIED reason=READ_ONLY " +
-                "worldMutation={}",SableFrameCapture.summary(),
-                NativeCollisionTelemetry.total()-lastNative,
-                SableContactQueue.total()-lastCallbacks,
-                NativeCollisionTelemetry.dropped()-lastNativeDropped,
-                SableContactQueue.dropped()-lastCallbackDropped,
-                NativeCollisionTelemetry.malformed(),NativeCollisionTelemetry.nativeCapSaturatedPolls(),
-                (mutationHalted||worldCommit==null?"OFF":"WORLD_STATIC")+"|"+(mutationHalted||plotCommit==null?"OFF":"SABLE_PLOT")); }
-        lastNative=NativeCollisionTelemetry.total();
-        lastCallbacks=SableContactQueue.total();
-        lastNativeDropped=NativeCollisionTelemetry.dropped();
-        lastCallbackDropped=SableContactQueue.dropped();
     }
 }

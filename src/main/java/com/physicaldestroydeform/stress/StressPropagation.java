@@ -13,7 +13,7 @@ public final class StressPropagation {
     public static final String REVISION="PDD-1.0.8/Q-STRESS-2";
     // Both sides of a propagated Grant may project into the same Plot service.
     // This is a source-root bound, NOT an increase to derived node or tick budgets.
-    public static final int MAX_ROOTS=2*com.physicaldestroydeform.collision.ForcePropagation.MAX_NODES_PER_SIDE;
+    public static final int MAX_ROOTS=2*com.physicaldestroydeform.collision.GameImpactCredit.MAX_NODES_PER_SIDE;
     /** {@code rootResponse}: S1 first-wave receiver response. {@code parcelMerge}: S2
      * (stabilizerFix, IDS 1.0.13 §43.11) re-routes a share that would re-enter a planned
      * node to the parent's unvisited receivers once, instead of closing it as a loop. */
