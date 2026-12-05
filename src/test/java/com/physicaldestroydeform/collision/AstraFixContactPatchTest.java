@@ -49,12 +49,37 @@ class AstraFixContactPatchTest {
         var line=List.of(witness(.1,.1,.1,.1,1,3000),witness(2,.1,2,.1,1,3000),witness(4.9,.1,4.9,.1,1,3000));
         assertTrue(model(line,surface(5,5,false,false),32768).pairs().isEmpty());
     }
-    @Test void separatePollsOrScalarsCannotCreateOnePatch(){
+    @Test void separatePollsCannotCreateOnePatch(){
         var records=corners(5);var split=new ArrayList<Contact>();int i=0;
         for(var c:records)split.add(witness(c.contactAX(),c.contactAZ(),c.contactBX(),c.contactBZ(),++i,3000));
-        assertTrue(model(split,surface(5,5,false,false),32768).pairs().isEmpty());
-        split.clear();i=0;for(var c:records)split.add(witness(c.contactAX(),c.contactAZ(),c.contactBX(),c.contactBZ(),1,3000+ ++i));
-        assertTrue(model(split,surface(5,5,false,false),32768).pairs().isEmpty());
+        var r=model(split,surface(5,5,false,false),32768);
+        assertFalse(r.incomplete());assertTrue(r.pairs().isEmpty());
+    }
+    @Test void validScalarVariationDoesNotChangeSamePollGeometry(){
+        var records=corners(5);
+        var baseline=model(records,surface(5,5,false,false),32768);
+        assertFalse(baseline.incomplete());assertEquals(25,baseline.pairs().size());
+        // IDS 1.0.13: the scalar is only validated as a finite nonnegative
+        // source field, not used as a geometry-group key or a force budget.
+        var varied=new ArrayList<Contact>();int i=0;
+        double[] scalars={0,0.1,3001,40000};
+        for(var c:records)varied.add(witness(c.contactAX(),c.contactAZ(),c.contactBX(),c.contactBZ(),1,scalars[i++]));
+        var r=model(varied,surface(5,5,false,false),32768);
+        assertFalse(r.incomplete());
+        assertEquals(new HashSet<>(baseline.pairs()),new HashSet<>(r.pairs()));
+        assertEquals(baseline.pairs().size(),r.pairs().size());
+        for(int j=0;j<records.size();j++){
+            assertEquals(baseline.coveredA().get(records.get(j)),r.coveredA().get(varied.get(j)));
+            assertEquals(baseline.coveredB().get(records.get(j)),r.coveredB().get(varied.get(j)));
+        }
+    }
+    @Test void invalidScalarsCannotSupplyGeometryWitnesses(){
+        for(double scalar:new double[]{-1,Double.NaN,Double.POSITIVE_INFINITY,Double.NEGATIVE_INFINITY}){
+            var records=new ArrayList<Contact>();
+            for(var c:corners(5))records.add(witness(c.contactAX(),c.contactAZ(),c.contactBX(),c.contactBZ(),1,scalar));
+            var r=model(records,surface(5,5,false,false),32768);
+            assertTrue(r.pairs().isEmpty(),"invalid scalar="+scalar);
+        }
     }
     @Test void incompatibleCorrespondenceAndUnloadedCellsCannotCertifyPatch(){
         var records=new ArrayList<>(corners(5));records.set(3,witness(4.9,4.9,3.9,4.9,1,3000));

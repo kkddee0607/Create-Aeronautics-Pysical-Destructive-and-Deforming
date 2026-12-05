@@ -2,7 +2,7 @@
 
 운동량 기반 단일 피해 경로 재작업본. 대상 JAR: `physical-destroy-deform-0.6.2.jar`.
 
-- [현행 IDS 1.0.20](docs/PDD-1.0.20-Integrated-Design-Specification.md)
+- [현행 IDS 1.0.13](docs/PDD-1.0.13-Integrated-Design-Specification.md)
 - [개발 검증 보고서](docs/verification/PDD-0.6.2-REWORK.md)
 - [검증 규약](docs/PDD-RELEASE-VERIFICATION-RULES.md)
 

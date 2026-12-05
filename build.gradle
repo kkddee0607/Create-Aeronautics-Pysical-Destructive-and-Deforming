@@ -47,13 +47,12 @@ sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
 // Plain JUnit also needs them at runtime to instantiate BlockPos and Vector3d.
 sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
 
-tasks.named('test', Test).configure {
+// Both the full suite and diagnostics-off suite report failures and test counts.
+tasks.withType(Test).configureEach { testTask ->
     useJUnitPlatform()
-    // Regression fixtures explicitly exercise the opt-in observation path; production defaults OFF.
-    systemProperty 'pdd.logs', 'contact,force,commit,stress,copycat' 
     reports.junitXml.required = true
     afterSuite { descriptor, result ->
-        if (!descriptor.parent) logger.lifecycle("PDD JUnit: total=${result.testCount} passed=${result.successfulTestCount} failed=${result.failedTestCount} skipped=${result.skippedTestCount}")
+        if (!descriptor.parent) logger.lifecycle("PDD JUnit: total=${result.testCount} passed=${result.successfulTestCount} failed=${result.failedTestCount} skipped=${result.skippedTestCount} task=${testTask.name}")
     }
     // CI retains the same JUnit gate; print the expected/actual assertion detail on failure.
     testLogging {
@@ -62,6 +61,10 @@ tasks.named('test', Test).configure {
         showCauses = true
         exceptionFormat = 'full'
     }
+}
+tasks.named('test', Test).configure {
+    // Regression fixtures explicitly exercise the opt-in observation path; production defaults OFF.
+    systemProperty 'pdd.logs', 'contact,force,commit,stress,copycat'
 }
 jar {
     // Preserve the 0.6.1 save schema; display the fix release in the JAR and NeoForge mods list.
@@ -84,7 +87,6 @@ tasks.register('momentumQuietTest', Test) {
     dependsOn tasks.named('testClasses')
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
-    useJUnitPlatform()
     systemProperty 'pdd.logs', 'off'
     filter {
         includeTestsMatching 'com.physicaldestroydeform.collision.MomentumImpactSolverTest'
@@ -93,6 +95,7 @@ tasks.register('momentumQuietTest', Test) {
         includeTestsMatching 'com.physicaldestroydeform.collision.GameImpactCreditTest'
         includeTestsMatching 'com.physicaldestroydeform.collision.GameImpactSettingsRegressionTest'
         includeTestsMatching 'com.physicaldestroydeform.collision.PartialSurfaceMomentumTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.AstraFixContactPatchTest'
         includeTestsMatching 'com.physicaldestroydeform.stress.RootBoundaryStressTest'
     }
 }
