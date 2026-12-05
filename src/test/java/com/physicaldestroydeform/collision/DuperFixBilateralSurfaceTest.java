@@ -17,19 +17,19 @@ class DuperFixBilateralSurfaceTest {
     private static final String PLOT="PLOT:"+ID;
     private static final FrameMath.Vec ZERO=new FrameMath.Vec(0,0,0);
     private static final FrameMath.Vec ONE=new FrameMath.Vec(1,1,1);
-    static final FrameMath.Pose IDENTITY=new FrameMath.Pose(ZERO,ZERO,ONE,0,0,0,1);
+    private static final FrameMath.Pose IDENTITY=new FrameMath.Pose(ZERO,ZERO,ONE,0,0,0,1);
     private static final AABB CUBE=new AABB(0,0,0,1,1,1);
     private static final GameImpactCredit.Pair PAIR=GameImpactCredit.Pair.canonical("duper",DIM,
             new GameImpactCredit.Owner(PLOT,1),new GameImpactCredit.Owner(WORLD,1));
-    static GameImpactCredit.Target target(int side,int x,int z){
+    private static GameImpactCredit.Target target(int side,int x,int z){
         return new GameImpactCredit.Target(side==0?PLOT:WORLD,x+","+(side==0?64:65)+","+z,"minecraft:stone");
     }
-    static BilateralContactSurface.Frame frame(FrameMath.Pose pose){
+    private static BilateralContactSurface.Frame frame(FrameMath.Pose pose){
         var a=new com.physicaldestroydeform.deform.MovePlan.SignedAxes(0,-1,0,true,5);
         var b=new com.physicaldestroydeform.deform.MovePlan.SignedAxes(0,1,0,true,5);
         return new BilateralContactSurface.Frame(pose,pose,a,b,new FrameMath.Vec(.5,65,.5),new FrameMath.Vec(.5,65,.5));
     }
-    static BilateralContactSurface.ShapeReader reader(int aWidth,int bWidth,boolean hole,boolean internal){
+    private static BilateralContactSurface.ShapeReader reader(int aWidth,int bWidth,boolean hole,boolean internal){
         return new BilateralContactSurface.ShapeReader(){
             @Override public BilateralContactSurface.Cell get(int side,BlockPos p){
                 int w=side==0?aWidth:bWidth;
@@ -159,7 +159,12 @@ class DuperFixBilateralSurfaceTest {
         assertEquals(49,evidence.size());
         assertEquals(1,evidence.stream().filter(r->r.a()!=null&&r.b()!=null).count());
         assertEquals(48,evidence.stream().filter(r->!r.opposingCandidates().isEmpty()).count());
-        var approved=GameImpactCredit.measured(50_000,5,5,GameImpactCredit.Settings.provisional());
+        var policy=new GameImpactCredit(GameImpactCredit.Settings.provisional());
+        policy.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));
+        policy.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
+        var approved=policy.step(new GameImpactCredit.Frame(PAIR,5,
+                List.of(new GameImpactCredit.ObservedForce(7,-1,50_000,0)),false,true,
+                target(0,0,0),target(1,0,0)));
         var material=new MaterialProperties(0,255,0,0,false);
         var ledger=new ContactCreditLedger();
         var grant=ledger.issuePropagatedTargets(PAIR,approved,ContactCreditLedger.Source.SABLE_POST_EFFECT,
@@ -171,5 +176,8 @@ class DuperFixBilateralSurfaceTest {
         assertEquals(25,grant.propagationB().shares().stream().filter(s->s.layer()==0).count());
         assertEquals(grant.issuedQ(),grant.accounted(),1e-5);
     }
-
+    @Test void interruptedBudgetNeverPaysAPartialUnverifiedFace(){
+        var result=BilateralContactSurface.reconstruct(frame(IDENTITY),reader(5,5,false,false),4);
+        assertTrue(result.incomplete());assertTrue(result.matches().isEmpty());
+    }
 }

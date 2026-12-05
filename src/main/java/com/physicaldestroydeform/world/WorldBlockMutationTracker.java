@@ -19,8 +19,8 @@ public final class WorldBlockMutationTracker {
     public static void onSetBlockState(Level level,BlockPos pos,BlockState previous,BlockState next) {
         // rootFix3-fix: stamp only this block's section (server side); evidence only, never throws.
         if(!level.isClientSide()){
-            try{com.physicaldestroydeform.collision.ShapeRevision.changed(level.dimension().location().toString(),pos.getX(),pos.getY(),pos.getZ());}
-            catch(RuntimeException|LinkageError unavailable){com.physicaldestroydeform.collision.ShapeRevision.changed();}
+            try{com.physicaldestroydeform.collision.RootFix3ShapeRevision.changed(level.dimension().location().toString(),pos.getX(),pos.getY(),pos.getZ());}
+            catch(RuntimeException|LinkageError unavailable){com.physicaldestroydeform.collision.RootFix3ShapeRevision.changed();}
         }
         NativeLineageTransfer.observe(level,pos,previous,next);
         WorldCommitService active=service;

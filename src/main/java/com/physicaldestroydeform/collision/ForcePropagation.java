@@ -23,9 +23,11 @@ import java.util.function.Function;
 public final class ForcePropagation {
     // 128 truncated a radius-3.5 Plot and a small patch of terrain. The bound
     // still prevents unbounded work on huge connected World colliders.
-    public static final int MAX_NODES_PER_SIDE = GameImpactCredit.MAX_NODES_PER_SIDE;
+    public static final int MAX_NODES_PER_SIDE = 32_768;
     public static final double MIN_REMAINING_F = 1.0 / 256.0;
     public static final double MIN_PROPAGATED_F = 1.0;
+    public static final double MIN_ISSUED_Q = 1.0;
+    static double minimumIssuedQ(){return StabilizerSettings.current().solomonAuthority()?0:MIN_ISSUED_Q;}
     private static final int[][] DIRECTIONS = {{-1,0,0},{0,-1,0},{0,0,-1},{0,0,1},{0,1,0},{1,0,0}};
     private static final Comparator<GameImpactCredit.Target> TARGET_ORDER =
             Comparator.comparing(GameImpactCredit.Target::localBlock)
@@ -262,7 +264,7 @@ public final class ForcePropagation {
 
     // Bound directional state independently of the cell cap. A capped component
     // remains a conservative unresolved directional contribution, not a new F.
-    private static final int MAX_COMPONENTS=16;
+    private static final int MAX_COMPONENTS=DirectionalContactRegions.MAX_TRACKS;
     private record Component(Orientation orientation,int crossDepth) {}
     private record Route(Flow node,Orientation direction,int crossDepth,double amount) {}
     private static final class Flow {
@@ -283,7 +285,7 @@ public final class ForcePropagation {
             if(components==null)return List.of(new Route(this,direction,crossDepth,incoming));
             var list=new ArrayList<Route>(components.size()+1);
             for(var entry:components.entrySet())list.add(new Route(this,entry.getKey().orientation(),entry.getKey().crossDepth(),entry.getValue()));
-            if(overflowF>0)list.add(new Route(this,new Orientation(null,"MIXED_DIRECTION"),MAX_CROSS_DEPTH,overflowF));
+            if(overflowF>0)list.add(new Route(this,new Orientation(null,"DCRT_CONFLICT"),MAX_CROSS_DEPTH,overflowF));
             return list;
         }
         final java.util.Map<Flow,Double> parents=new java.util.HashMap<>();
@@ -390,7 +392,7 @@ public final class ForcePropagation {
             var flow=new Flow(t,0,material.elasticityPercent(),direction,0);
             if(regional){
                 var parts=regionalParts.get(t);
-                if(parts==null||parts.isEmpty())flow.addComponent(new Orientation(null,"MIXED_DIRECTION"),0,f);
+                if(parts==null||parts.isEmpty())flow.addComponent(new Orientation(null,"DCRT_CONFLICT"),0,f);
                 else{
                     var ordered=new ArrayList<>(parts.entrySet());
                     ordered.sort(Comparator.comparing((Map.Entry<Orientation,Double> e)->e.getKey().evidence())
@@ -431,7 +433,7 @@ public final class ForcePropagation {
                 // Veto optional deformation before any outgoing trace, not after the graph.
                 if(regional&&routes.size()>1&&trace!=null){
                     boolean mixed=true;
-                    {
+                    if(StabilizerSettings.current().solomonAuthority()){
                         var components=routes.stream().filter(r->r.amount()>0).map(r->new ForceComponent(null,node.target,r.direction().inward(),r.amount(),r.crossDepth())).toList();
                         var resolved=ForceComponent.resolve(components);
                         mixed=resolved.deformationDirection()==null||components.stream().anyMatch(c->c.direction()==null||c.direction().dot(resolved.deformationDirection())<=1-1e-8);
@@ -442,7 +444,7 @@ public final class ForcePropagation {
                 for(var route:routes){
                 var children=new ArrayList<Flow>();
                 links.put(route,children);
-                if(route.direction().evidence().equals("MIXED_DIRECTION")){blocked.put(route,"MIXED_REGION_DIRECTION");continue;}
+                if(route.direction().evidence().equals("DCRT_CONFLICT")){blocked.put(route,"MIXED_REGION_DIRECTION");continue;}
                 for(int stepIndex=0;stepIndex<DIRECTIONS.length;stepIndex++) {
                     var step=DIRECTIONS[stepIndex];int x,y,z;
                     try {
@@ -561,7 +563,7 @@ public final class ForcePropagation {
                         double part=i==children.size()-1?Math.max(0,forward-sent):Math.min(Math.max(0,forward-sent),forward*weights[i]);sent+=part;
                         boolean foreign=!child.target.ownerKey().equals(node.target.ownerKey());
                         if(foreign){double transmitted=part*DamageModel.contactElasticityTransmissionPercent(node.elasticity,damage);contactDampedF+=part-transmitted;part=transmitted;
-                            if(part>=MIN_PROPAGATED_F&&RogTrace.sample(Stage.R06,"SOLOMON_TRANSFERRED_F"))
+                            if(StabilizerSettings.current().solomonAuthority()&&part>=MIN_PROPAGATED_F&&RogTrace.sample(Stage.R06,"SOLOMON_TRANSFERRED_F"))
                                 RogTrace.detail(Stage.R06,"SOLOMON_TRANSFERRED_F","from={} to={} retainedF={} authority=ORIGINAL_SEALED_F_ONLY newCredit=false",node.target,child.target,part);
                         }
                         if(part<MIN_PROPAGATED_F){discardF+=part;node.discarded+=part;belowFloor=true;
@@ -608,6 +610,7 @@ public final class ForcePropagation {
             candidateQ+=n.rawQ;
             double pathDiscount=n.rawQ-n.finalQ;
             dampedQ+=pathDiscount;
+            if(n.finalQ<minimumIssuedQ()){discardQ+=n.finalQ;n.finalQ=0;}
             finalQ+=n.finalQ;
             shares.add(new Share(n.target,n.localF,n.rawQ,n.finalQ,n.depth,n.elasticity));
             if(RogTrace.sample(Stage.R06,"NODE_SETTLED"))RogTrace.detail(Stage.R06,"NODE_SETTLED","target={} layer={} incomingF={} localF={} forwardedF={} dampedF={} discardedF={} rawQ={} finalQ={} elasticity={} decision={}",n.target,n.depth,n.incoming,n.localF,n.forwarded,n.damped,n.discarded,n.rawQ,n.finalQ,n.elasticity,n.decision);

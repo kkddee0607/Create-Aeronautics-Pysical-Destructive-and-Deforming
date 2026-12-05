@@ -20,7 +20,12 @@ public final class LogSelection {
         return set;
     }
     private static EnumSet<Channel> configured(){
-        return configured(System.getProperty("pdd.logs"),Boolean::getBoolean);
+        return configured(System.getProperty("pdd.logs"),Boolean::getBoolean,experimentalLogging());
+    }
+    private static boolean experimentalLogging(){return com.physicaldestroydeform.collision.RootFix3Mode.configured()==com.physicaldestroydeform.collision.RootFix3Mode.EXPERIMENTAL;}
+    static EnumSet<Channel> configured(String raw,java.util.function.Predicate<String> flag,boolean realMode){
+        if(raw==null&&realMode&&!flag.test("pdd.rog.enabled"))return EnumSet.of(Channel.NATIVE,Channel.CONTACT,Channel.FORCE,Channel.DAMAGE,Channel.DEFORM,Channel.STRESS,Channel.COMMIT,Channel.PERF);
+        return configured(raw,flag);
     }
     static EnumSet<Channel> configured(String raw,java.util.function.Predicate<String> flag){
         if(raw!=null)return parse(raw);
@@ -41,6 +46,7 @@ public final class LogSelection {
     public static String startupReport(){
         String raw=System.getProperty("pdd.logs");
         String result=startupReport(raw,Boolean::getBoolean,ACTIVE);
+        if(raw==null&&experimentalLogging()&&!Boolean.getBoolean("pdd.rog.enabled"))result=result.replace("source=LEGACY_FLAGS_OR_DEFAULT_OFF","source=SOLOMON_EXPERIMENTAL_FALLBACK");
         return result;
     }
     static String startupReport(String raw,java.util.function.Predicate<String> flag,java.util.Set<Channel> active){

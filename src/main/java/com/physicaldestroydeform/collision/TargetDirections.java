@@ -44,16 +44,6 @@ public final class TargetDirections {
         d.gate=contacts.stream().anyMatch(Contact::capSaturated)?"NATIVE_CAP":"AUDIT";
         return d;
     }
-    /** Motion-derived credit already owns its budget. Location/direction validation
-     * must not ask the retired whole-pair approach gate to approve it again. */
-    static TargetDirections forMomentum(GameImpactCredit.Pair pair,List<Contact> contacts,
-            List<CollisionFrame.Snapshot> pre,long tick){
-        var d=forEvent(pair,contacts,pre,tick,true);
-        // The returned records have their own valid owner-local face witnesses even
-        // when the dimension poll is capped; no omitted position is invented.
-        if(d.epoch>=0&&!contacts.isEmpty())d.gate="AUDIT";
-        return d;
-    }
     /** Compatibility entry; production calls forEvent and passes it to the single region audit. */
     public static TargetDirections capture(net.minecraft.server.MinecraftServer server,GameImpactCredit.Pair pair,
             List<Contact> contacts,List<CollisionFrame.Snapshot> pre,long tick,boolean complete){
@@ -65,7 +55,8 @@ public final class TargetDirections {
     MovePlan.SignedAxes axis(String owner,Contact contact){
         if(!active()||contact.serverTick()!=tick)return null;
         var result=normals.computeIfAbsent(contact,c->normalProofs.computeIfAbsent(NormalKey.of(c),key->{
-            return NativeEffectDirection.verify(pair,List.of(c));
+            var n=NativeEffectDirection.verify(pair,List.of(c),pre);
+            return NativeApproachEvidence.approaching(pair,pre,n,tick)?n:NativeEffectDirection.unknown("APPROACH_UNVERIFIED");
         }));
         var normal=result.forOwner(owner).inward();
         if(normal==null)return null;

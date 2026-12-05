@@ -1,10 +1,6 @@
 package com.physicaldestroydeform.mixin;
 
 import com.physicaldestroydeform.collision.SableFrameCapture;
-import com.physicaldestroydeform.collision.MomentumStepCapture;
-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import dev.ryanhcode.sable.api.physics.PhysicsPipeline;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,19 +24,13 @@ public abstract class SableStepSnapshotMixin {
         SableFrameCapture.onPre((SubLevelPhysicsSystem)(Object)this);
     }
 
-    // Observe exactly the dt passed to the original solver, after applyQueuedForces.
-    // The original invocation is outside the observer's exception handler and is called once.
-    @WrapOperation(method = "tickPipelinePhysics(Ldev/ryanhcode/sable/api/sublevel/ServerSubLevelContainer;)V",
+    // Verified Sable 2.0.6 INVOKE at bytecode offset 289, after queued forces.
+    // No cancellation, replacement, or change to the original callback contract.
+    @Inject(method = "tickPipelinePhysics(Ldev/ryanhcode/sable/api/sublevel/ServerSubLevelContainer;)V",
             at = @At(value = "INVOKE", target = "Ldev/ryanhcode/sable/api/physics/PhysicsPipeline;physicsTick(D)V"),
             require = 1, remap = false)
-    private void pdd$measureNativeStep(PhysicsPipeline pipeline, double dt, Operation<Void> original) {
-        var system=(SubLevelPhysicsSystem)(Object)this;
-        MomentumStepCapture.Frame before=null;
-        try {before=MomentumStepCapture.before(system,pipeline,dt);}
-        catch(RuntimeException|LinkageError ignored) { /* read-only observer */ }
-        original.call(pipeline,dt);
-        try {MomentumStepCapture.after(system,pipeline,before);}
-        catch(RuntimeException|LinkageError ignored) { /* preserve original return */ }
+    private void pdd$beforeNativeStep(ServerSubLevelContainer container, CallbackInfo ci) {
+        SableFrameCapture.onPreStep((SubLevelPhysicsSystem)(Object)this);
     }
 
     @Inject(method = "tickPipelinePhysics(Ldev/ryanhcode/sable/api/sublevel/ServerSubLevelContainer;)V",

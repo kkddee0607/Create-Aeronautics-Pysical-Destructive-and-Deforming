@@ -99,7 +99,7 @@ class TargetDirectionsTest {
         var child=new TargetDirections();child.observe(List.of(A),List.of(A),POS,false);
         child.trace(edge);assertEquals(POS,child.get(B));
     }
-    @Test void measuredSourceUsesLocationNormalsEvenWhenPollCapped(){
+    @Test void eventAxesRequireActualClosingMotionAndUntruncatedSource(){
         String dim="minecraft:overworld";
         var id=java.util.UUID.fromString("a9667991-83c3-4a18-b6e6-86844635111b");
         String plot="PLOT:"+id,world="WORLD:"+dim;
@@ -111,12 +111,29 @@ class TargetDirectionsTest {
                 List.of(new CollisionFrame.Body(id,0,15,0,15,pose,new FrameMath.Vec(0,-2,0),zero,zero,true,null,7)),true);
         var contact=new com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.Contact(-1,7,100,0,1,0,0,-1,0,
                 0,1,0,0,0,0,dim,10,null,frame,false);
-        var d=TargetDirections.forMomentum(pair,List.of(contact),List.of(pre),10);
+        var d=TargetDirections.forEvent(pair,List.of(contact),List.of(pre),10,true);
         assertEquals(new MovePlan.SignedAxes(0,-1,0,true,41),d.axis(world,contact));
         assertEquals(new MovePlan.SignedAxes(0,1,0,true,41),d.axis(plot,contact));
-        var capped=new com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.Contact(-1,7,100,0,1,0,0,-1,0,0,1,0,0,0,0,dim,10,null,frame,true);
-        var observed=TargetDirections.forMomentum(pair,List.of(capped),List.of(pre),10);
-        assertEquals(d.axis(world,contact),observed.axis(world,capped));
+        // Different shape witness/force, identical normal proof and effect frames.
+        var second=new com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.Contact(-1,7,200,0,1,0,0,-1,0,
+                2,1,0,2,0,0,dim,10,null,frame,false);
+        var shared=TargetDirections.forEvent(pair,List.of(contact,second),List.of(pre),10,true);
+        assertEquals(d.axis(world,contact),shared.axis(world,contact));
+        assertEquals(d.axis(plot,contact),shared.axis(plot,second));
+        assertTrue(shared.summary().contains("normalRecords={OPPOSING_NORMALS=2}"));
+        assertTrue(shared.summary().contains("uniqueNormalProofs=1"));
+        var changedNormal=new com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.Contact(-1,7,200,0,-1,0,0,1,0,
+                2,1,0,2,0,0,dim,10,null,frame,false);
+        var opposed=TargetDirections.forEvent(pair,List.of(contact,changedNormal),List.of(pre),10,true);
+        assertEquals(d.axis(world,contact),opposed.axis(world,contact));
+        assertNull(opposed.axis(world,changedNormal));
+        assertTrue(opposed.summary().contains("uniqueNormalProofs=2"));
+        var capped=new com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.Contact(-1,7,100,0,1,0,0,-1,0,
+                0,1,0,0,0,0,dim,10,null,frame,true);
+        var unknown=TargetDirections.forEvent(pair,List.of(capped),List.of(pre),10,true);
+        assertFalse(unknown.active());assertNull(unknown.axis(world,capped));
+        assertTrue(unknown.summary().contains("gate=NATIVE_CAP"));
+        assertNull(TargetDirections.forEvent(pair,List.of(contact),List.of(pre),10,false).axis(world,contact));
     }
     @Test void signedDirectionRequiresTheCorrespondingActualFace(){
         var inward=new MovePlan.SignedAxes(1,0,0,true,1);

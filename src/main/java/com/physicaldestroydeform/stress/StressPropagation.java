@@ -17,7 +17,7 @@ public final class StressPropagation {
     /** {@code rootResponse}: S1 first-wave receiver response. {@code parcelMerge}: S2
      * (stabilizerFix, IDS 1.0.13 §43.11) re-routes a share that would re-enter a planned
      * node to the parent's unvisited receivers once, instead of closing it as a loop. */
-    public record Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse,boolean parcelMerge,boolean rootBoundary) {
+    public record Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse,boolean parcelMerge) {
         // Old callers and old durable reservations retain S0.
         public Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks){
             this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,false,false);
@@ -25,20 +25,16 @@ public final class StressPropagation {
         public Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse){
             this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,false);
         }
-        public Policy(int maxDepth,int maxNodes,int maxNodesPerTick,double minQ,long ttlTicks,boolean rootResponse,boolean parcelMerge){
-            this(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,parcelMerge,false);
-        }
-        public Policy withRootBoundary(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,parcelMerge,enabled);}
-        public Policy withRootResponse(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,enabled,parcelMerge,rootBoundary);}
-        public Policy withParcelMerge(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,enabled,rootBoundary);}
+        public Policy withRootResponse(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,enabled,parcelMerge);}
+        public Policy withParcelMerge(boolean enabled){return new Policy(maxDepth,maxNodes,maxNodesPerTick,minQ,ttlTicks,rootResponse,enabled);}
         public Policy {
             if(maxDepth<1||maxDepth>16||maxNodes<1||maxNodes>4096
                     ||maxNodesPerTick<1||maxNodesPerTick>4096||!Double.isFinite(minQ)
-                    ||minQ<1.0/256||ttlTicks<1||ttlTicks>72000||rootBoundary&&(!rootResponse||!parcelMerge))
+                    ||minQ<1.0/256||ttlTicks<1||ttlTicks>72000)
                 throw new IllegalArgumentException("invalid bounded stress policy");
         }
         public static Policy defaults(){return new Policy(4,128,512,1.0/256,1200);}
-        public String label(){return (rootResponse?"S1":"S0")+(parcelMerge?"+S2_PARCEL":"")+(rootBoundary?"+ROOT_BOUNDARY":"");}
+        public String label(){return (rootResponse?"S1":"S0")+(parcelMerge?"+S2_PARCEL":"");}
     }
     /** Owner includes dimension, owner space, UUID and generation, never runtime body ID. */
     public record Cell(String owner,int x,int y,int z) implements Comparable<Cell> {
@@ -213,14 +209,13 @@ public final class StressPropagation {
                 else {
                     readyRoots.put(index,outcome);
                     RootOutcome ready;
-                    while(!policy.rootBoundary()&&(ready=readyRoots.remove(seedIndex))!=null){
+                    while((ready=readyRoots.remove(seedIndex))!=null){
                         Seed canonical=seeds.get(seedIndex++);
                         if(ready.reason!=null)close(ready.reason,canonical.q);
                         else distribute(canonical.node.cell,canonical.q,canonical.direction,ready.edges,frontier,true);
                     }
                 }
             }
-            if(policy.rootBoundary()&&pendingRoots.isEmpty()&&seedIndex<seeds.size())distributeRootRegions();
             if(!pendingRoots.isEmpty()&&triedRoots.get(pendingRoots.getFirst()))waiting=true;
             while(seedIndex==seeds.size()&&!frontier.isEmpty()&&used<available){
                 var entry=frontier.firstEntry();Arrival a=entry.getValue();used++;
@@ -255,38 +250,6 @@ public final class StressPropagation {
             if(seedIndex==seeds.size()&&frontier.isEmpty()&&!next.isEmpty())barrier();
             finished=seedIndex==seeds.size()&&frontier.isEmpty()&&next.isEmpty();
             usedThisTick+=used;if(verifyEachCall)verify();return used;
-        }
-        /** Pool only connected, verified roots of this reservation. Interior faces
-         * do not consume Q. A disconnected component has its own budget and boundary. */
-        private void distributeRootRegions(){
-            var valid=new TreeMap<Cell,Integer>();
-            for(int i=0;i<seeds.size();i++){
-                Seed seed=seeds.get(i);RootOutcome outcome=Objects.requireNonNull(readyRoots.get(i));
-                if(outcome.reason!=null)close(outcome.reason,seed.q);
-                else if(seed.q>0)valid.put(seed.node.cell,i);
-            }
-            seedIndex=seeds.size();
-            while(!valid.isEmpty()){
-                var first=valid.pollFirstEntry();var queue=new ArrayDeque<Integer>();queue.add(first.getValue());
-                List<Edge> boundary=new ArrayList<>();double q=0;Direction direction=seeds.get(first.getValue()).direction;
-                while(!queue.isEmpty()){
-                    int index=queue.removeFirst();Seed seed=seeds.get(index);q+=seed.q;
-                    if(!Objects.equals(direction,seed.direction))direction=null;
-                    for(Edge edge:readyRoots.get(index).edges){
-                        if(edge.node!=null&&emitters.containsKey(edge.node.cell)){
-                            Integer other=valid.get(edge.node.cell);
-                            if(other!=null&&seeds.get(other).node.equals(edge.node)){valid.remove(edge.node.cell);queue.addLast(other);}
-                        }else boundary.add(edge);
-                    }
-                }
-                // Directional weight from the root facing another root is not a sink.
-                // If no exterior edge has positive weight, distribute over actual exterior faces.
-                if(!boundary.isEmpty()&&boundary.stream().noneMatch(e->e.weight>0)){
-                    boundary.replaceAll(e->new Edge(e.node,e.state,1));
-                }
-                distribute(first.getKey(),q,direction,boundary,frontier,true);
-            }
-            readyRoots.clear();
         }
         private void barrier(){
             for(var e:next.entrySet()){

@@ -83,14 +83,17 @@ class OriginLastFixContactTest {
         assertEquals(java.util.Set.of(List.of(b),List.of(c),List.of(c,d),List.<GameImpactCredit.Target>of()),result);
     }
     @Test void materialOnlyCandidatesAndReservedFKeepBudgetConserved(){
-        var decision=GameImpactCredit.measured(1000,3,3,GameImpactCredit.Settings.provisional());
+        var policy=new GameImpactCredit(GameImpactCredit.Settings.provisional());
+        policy.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));
+        policy.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
+        var decision=policy.step(new GameImpactCredit.Frame(PAIR,3,List.of(new GameImpactCredit.ObservedForce(7,-1,1000,0)),false,true,target(0,0),target(1,0)));
         assertTrue(decision.credited());
         var regions=List.of(new ContactCreditLedger.Region(target(0,0),target(1,0)),
                 new ContactCreditLedger.Region(null,target(1,0),List.of(target(0,1),target(0,2))));
         var material=new MaterialProperties(10,100,0,0,false);
         var grant=new ContactCreditLedger().issueContactSeeds(PAIR,decision,ContactCreditLedger.Source.SABLE_POST_EFFECT,
                 regions,2,0,(from,x,y,z)->ForcePropagation.Probe.empty(),t->material,
-                GameImpactCredit.Settings.provisional(),DamageModel.Settings.defaults(),Map.of(),null,null);
+                policy.settings(),DamageModel.Settings.defaults(),Map.of(),null,null);
         assertTrue(grant.credited());
         assertEquals(decision.peakForce()/2*2/3,grant.propagationA().directUnresolvedF(),1e-7);
         assertEquals(0,grant.propagationB().directUnresolvedF(),1e-7);
@@ -118,5 +121,13 @@ class OriginLastFixContactTest {
         var prepared=new SableContactRegions.Prepared(direct,()->{calls.incrementAndGet();return direct;});
         assertEquals(0,calls.get());assertEquals(direct,prepared.direct);
         assertEquals(direct,prepared.expand());assertEquals(direct,prepared.expand());assertEquals(1,calls.get());
+    }
+    @Test void previouslyCertifiedExpansionCannotByItselfBecomeNewRegionalImpact(){
+        var a=target(0,0);var b=target(1,0);var x=target(0,1);var y=target(1,1);
+        var direct=List.of(new ContactCreditLedger.Region(a,b));
+        var expanded=SableContactRegions.mergeBilateralPairs(direct,List.of(new BilateralContactSurface.Match(x,y)));
+        var history=RegionalContactProof.capture(expanded);
+        assertFalse(RegionalContactProof.hasNewCells(history,List.of(new ContactCreditLedger.Region(x,y))));
+        assertTrue(RegionalContactProof.hasNewCells(history,List.of(new ContactCreditLedger.Region(target(0,2),y))));
     }
 }

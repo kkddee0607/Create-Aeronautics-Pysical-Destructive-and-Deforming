@@ -16,16 +16,16 @@ class OriginFixSurfaceTest {
     private static final FrameMath.Pose ID=new FrameMath.Pose(ZERO,ZERO,ONE,0,0,0,1);
     private static final MovePlan.SignedAxes DOWN=new MovePlan.SignedAxes(0,-1,0,true,3);
     private static final MovePlan.SignedAxes UP=new MovePlan.SignedAxes(0,1,0,true,3);
-    static GameImpactCredit.Target target(int side,int x,int z){
+    private static GameImpactCredit.Target target(int side,int x,int z){
         return new GameImpactCredit.Target(side==0?"PLOT:origin":"WORLD:minecraft:overworld",
                 x+","+(side==0?64:65)+","+z,"minecraft:stone");
     }
-    static BilateralContactSurface.Frame frame(double aX,double bX,double shift){
+    private static BilateralContactSurface.Frame frame(double aX,double bX,double shift){
         var offset=new FrameMath.Pose(new FrameMath.Vec(shift,0,0),ZERO,ONE,0,0,0,1);
         return new BilateralContactSurface.Frame(ID,offset,DOWN,UP,
                 new FrameMath.Vec(aX,65,.5),new FrameMath.Vec(bX,65,.5));
     }
-    static BilateralContactSurface.ShapeReader twoSideReader(int aLength,int bLength){
+    private static BilateralContactSurface.ShapeReader twoSideReader(int aLength,int bLength){
         return new BilateralContactSurface.ShapeReader(){
             @Override public BilateralContactSurface.Cell get(int side,BlockPos p){
                 int width=side==0?aLength:bLength;
@@ -80,7 +80,11 @@ class OriginFixSurfaceTest {
         assertEquals(10000,result.matches().size());
         assertEquals(10000,result.checks(),"Do not polygon-test tangent-only adjacent cells");
     }
-
+    @Test void overflowNeverPublishesAnIncompleteSurface(){
+        var result=BilateralContactSurface.reconstruct(frame(.5,.5,0),twoSideReader(5,5),1);
+        assertTrue(result.incomplete());
+        assertTrue(result.matches().isEmpty());
+    }
     @Test void moreThanEightVerifiedOpposingCellsAreKeptNotDiscarded(){
         var a=target(0,0,0);
         var pairs=new ArrayList<BilateralContactSurface.Match>();
@@ -120,5 +124,11 @@ class OriginFixSurfaceTest {
         assertTrue(evidence.contains(new ContactCreditLedger.Region(other,null)));
         assertEquals(evidence,SableContactRegions.mergeBilateralPairs(evidence,List.of()));
     }
-
+    @Test void failedExpansionDoesNotIntroduceAnyPendingSeeds(){
+        var a=target(0,0,0);var b=target(1,0,0);
+        var base=List.of(new ContactCreditLedger.Region(a,b));
+        var failed=BilateralContactSurface.reconstruct(frame(.5,.5,0),twoSideReader(5,5),1);
+        assertTrue(failed.incomplete());assertTrue(failed.matches().isEmpty());
+        assertEquals(base,SableContactRegions.mergeBilateralPairs(base,failed.matches()));
+    }
 }

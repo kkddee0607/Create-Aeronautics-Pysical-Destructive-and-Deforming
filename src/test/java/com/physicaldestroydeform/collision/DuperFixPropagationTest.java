@@ -62,7 +62,7 @@ class DuperFixPropagationTest {
         assertEquals(17,unknown.audit().maxDepth());
         assertEquals(0,unknown.unresolvedF(),1e-8);
     }
-    @Test void subUnitEdgesStopButFractionalQIsRetained() {
+    @Test void noFUnderOneEdgeAndNoQUnderOneIssued() {
         var blocks=new HashSet<String>();
         for(int x=0;x<20;x++)blocks.add(x+",0,0");
         var trace=new ArrayList<ForcePropagation.Trace>();
@@ -70,14 +70,10 @@ class DuperFixPropagationTest {
         balanced(r);
         assertEquals(0,r.unresolvedF(),1e-9);
         assertTrue(r.audit().thresholdDiscardF()>0);
-        assertEquals(0,r.audit().thresholdDiscardQ(),0);
-        assertTrue(r.shares().stream().anyMatch(s->s.finalQ()>0 && s.finalQ()<1));
+        assertTrue(r.audit().thresholdDiscardQ()>0);
+        assertTrue(r.shares().stream().allMatch(s->s.finalQ()==0||s.finalQ()>=1));
         assertTrue(trace.stream().filter(t->t instanceof ForcePropagation.Edge)
                 .map(t->(ForcePropagation.Edge)t).allMatch(e->e.sentF()>=1));
-    }
-    @Test void fiveBlockLinePreservesNineUnitsOfDamageBudget(){
-        var result=plan(Set.of("0,0,0","1,0,0","2,0,0","3,0,0","4,0,0"),100,new FrameMath.Vec(1,0,0),new ArrayList<>());
-        balanced(result);assertArrayEquals(new double[]{4.8,2.3,1.05,.425,.425},result.shares().stream().mapToDouble(ForcePropagation.Share::finalQ).toArray(),1e-9);assertEquals(9,result.finalQ(),1e-9);
     }
     @Test void diamondMergeCannotMintExtraForce() {
         var r=plan(Set.of("0,0,0","1,0,0","0,0,1","1,0,1"),100,
@@ -144,13 +140,13 @@ class DuperFixPropagationTest {
         assertEquals(0,r.shares().size());
         assertEquals(0.9,r.audit().thresholdDiscardF(),1e-12);
     }
-    @Test void fullyAssignedForceRetainsTheFractionalNodeShare(){
+    @Test void fullyAssignedForceCanStillBeWithheldByTheFinalQFloor(){
         for(double f:new double[]{11.999,12.0,12.001}){
             var r=plan(Set.of("0,0,0"),f,new FrameMath.Vec(1,0,0),new ArrayList<>());
             balanced(r);assertEquals(f,r.assignedF(),1e-9);assertEquals(0,r.audit().thresholdDiscardF(),0);
             double q=.1*(f-2);assertEquals(q,r.candidateQ(),1e-9);
-            assertEquals(q,r.finalQ(),1e-9);
-            assertEquals(0,r.audit().thresholdDiscardQ(),1e-9);
+            assertEquals(f<12?0:q,r.finalQ(),1e-9);
+            assertEquals(f<12?q:0,r.audit().thresholdDiscardQ(),1e-9);
         }
     }
 

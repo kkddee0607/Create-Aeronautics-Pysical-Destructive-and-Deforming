@@ -15,11 +15,22 @@ final class ContactCreditLedgerTest {
     }
     private static Target a(int i){return target(PAIR.a().stableKey(),i);}
     private static Target b(int i){return target(PAIR.b().stableKey(),i);}
-    private static Budget approved(long tick,Pair pair,Target at,Target bt) {
-        return GameImpactCredit.measured(42,tick,tick,new Settings(2,2,.25,64),at!=null,bt!=null);
+    private static final List<ObservedForce> SAMPLES=List.of(new ObservedForce(1,2,42,0));
+    private static Decision approved(long tick,Pair pair,Target at,Target bt) {
+        var e=new GameImpactCredit(new GameImpactCredit.Settings(2,2,0.25,64,2,4096,600));
+        e.step(new Frame(pair,tick-2,List.of(),true,false,null,null));
+        e.step(new Frame(pair,tick-1,List.of(),true,false,null,null));
+        var result=e.step(new Frame(pair,tick,SAMPLES,false,true,at,bt));
+        assertTrue(result.credited());
+        return result;
     }
     @Test void fourReportedPointsOneBudget() {
-        var approved=approved(3,PAIR,a(1),b(1));
+        var policy=new GameImpactCredit(new GameImpactCredit.Settings(2,2,0.25,64,2,4096,600));
+        policy.step(new Frame(PAIR,1,List.of(),true,false,null,null));
+        policy.step(new Frame(PAIR,2,List.of(),true,false,null,null));
+        var forces=List.of(new ObservedForce(1,2,42,0),new ObservedForce(1,2,42,1),
+                new ObservedForce(1,2,42,2),new ObservedForce(1,2,42,3));
+        var approved=policy.step(new Frame(PAIR,3,forces,false,true,a(1),b(1)));
         var ledger=new ContactCreditLedger();
         var four=List.of(new ContactCreditLedger.Region(a(1),b(1)),
                 new ContactCreditLedger.Region(a(1),b(1)),
@@ -108,12 +119,22 @@ final class ContactCreditLedgerTest {
         ledger.prune(603);assertEquals(1,ledger.size());
         ledger.prune(604);assertEquals(0,ledger.size());
     }
-    @Test void distinctMeasuredSourcesIssueOnceEach() {
-        var l=new ContactCreditLedger();var first=approved(3,PAIR,a(0),b(0));var second=approved(26,PAIR,a(0),b(0));
-        var regions=List.of(new ContactCreditLedger.Region(a(0),b(0)));
-        assertTrue(l.issue(PAIR,first,ContactCreditLedger.Source.MOMENTUM,regions).credited());
-        assertEquals(ContactCreditLedger.Status.DUPLICATE_CAUSE,l.issue(PAIR,first,ContactCreditLedger.Source.MOMENTUM,regions).status());
-        assertTrue(l.issue(PAIR,second,ContactCreditLedger.Source.MOMENTUM,regions).credited());assertEquals(2,l.size());
+    @Test void distinctRearmedEpisodesCanIssueAgainButSameEpisodeCannot() {
+        var f=new GameImpactCredit(new GameImpactCredit.Settings(2,2,0.25,64,2,4096,600));
+        var l=new ContactCreditLedger();
+        f.step(new Frame(PAIR,1,List.of(),true,false,null,null));
+        f.step(new Frame(PAIR,2,List.of(),true,false,null,null));
+        var first=f.step(new Frame(PAIR,3,SAMPLES,false,true,a(0),b(0)));
+        assertTrue(l.issue(PAIR,first,ContactCreditLedger.Source.SABLE_POST_EFFECT,
+                List.of(new ContactCreditLedger.Region(a(0),b(0)))).credited());
+        for(int t=4;t<=23;t++)assertFalse(f.step(new Frame(PAIR,t,SAMPLES,false,true,a(0),b(0))).credited());
+        f.step(new Frame(PAIR,24,List.of(),true,false,null,null));
+        f.step(new Frame(PAIR,25,List.of(),true,false,null,null));
+        var second=f.step(new Frame(PAIR,26,SAMPLES,false,true,a(0),b(0)));
+        assertTrue(second.credited());assertNotEquals(first.episode(),second.episode());
+        assertTrue(l.issue(PAIR,second,ContactCreditLedger.Source.SABLE_POST_EFFECT,
+                List.of(new ContactCreditLedger.Region(a(0),b(0)))).credited());
+        assertEquals(2,l.size());
     }
     @Test void callbackHintCannotMintCreditButSharedCauseIsDeduplicated() {
         var ledger=new ContactCreditLedger();

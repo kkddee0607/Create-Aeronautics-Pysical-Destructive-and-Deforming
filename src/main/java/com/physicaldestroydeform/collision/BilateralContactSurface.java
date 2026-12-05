@@ -20,7 +20,6 @@ final class BilateralContactSurface {
     // Native impact witnesses can be noisy. Candidate acceptance is NOT damage authorization:
     // real opposing exterior shapes must pass positiveOverlap() before any F is assigned.
     static final double FACE_OPPOSITION=.98;
-    /** pleaseFix §46.5: maximum in-plane relative slide accepted by the observed sweep (block). */
     private static final double EPS=1.0e-5;
     static final double MIN_AREA=1.0e-10;
     private static final int MAX_PAIRS=ContactCreditLedger.MAX_REGIONS;
@@ -46,12 +45,8 @@ final class BilateralContactSurface {
         default boolean unresolvedCell(int side,BlockPos allocated){return false;}
     }
     record Match(GameImpactCredit.Target a,GameImpactCredit.Target b) {}
-    record Result(List<Match> matches,int checks,boolean incomplete,String gate,int partialReservedA,int partialReservedB,int partialComponents) {
-        Result(List<Match> matches,int checks,boolean incomplete,String gate){this(matches,checks,incomplete,gate,0,0,0);}
-        Result {
-            matches=List.copyOf(matches);
-            if(partialReservedA<0||partialReservedB<0||partialComponents<0)throw new IllegalArgumentException("invalid partial reservation");
-        }
+    record Result(List<Match> matches,int checks,boolean incomplete,String gate) {
+        Result { matches=List.copyOf(matches); }
     }
     /** Observed relative normal displacement, not a fabricated contact pose.
      * Used only for planar, tangent-invariant motion across captured samples. */
@@ -103,6 +98,9 @@ final class BilateralContactSurface {
         return frameFromRecord(pair,record,tick,List.of(),true,shapes);
     }
     static List<Frame> exactFrames(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,ShapeReader shapes){
+        if(!StabilizerSettings.current().solomonAuthority()||!StabilizerSettings.current().diagonalFacesAuthority()){
+            var f=fromRecord(pair,record,tick,pre,shapes);return f==null?List.of():List.of(f);
+        }
         var candidates=new ArrayList<Frame>();
         var f=frameFromRecord(pair,record,tick,pre,false,shapes,candidates);
         if(f!=null)candidates.add(f);
@@ -114,6 +112,7 @@ final class BilateralContactSurface {
     private static Frame frameFromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,boolean localPatch,ShapeReader shapes,List<Frame> exactCandidates) {
         if(pair==null||record==null){if(RogTrace.sample(Stage.R03,"RECORD_MISSING"))RogTrace.detail(Stage.R03,"RECORD_MISSING","pair={} recordPresent={}",pair,record!=null);return null;}
         if(record.serverTick()!=tick){if(RogTrace.sample(Stage.R03,"RECORD_TICK_MISMATCH"))RogTrace.detail(Stage.R03,"RECORD_TICK_MISMATCH","actual={} expected={}",record.serverTick(),tick);return null;}
+        if(record.rawImpactScalar()<=0){if(RogTrace.sample(Stage.R03,"RECORD_NONPOSITIVE"))RogTrace.detail(Stage.R03,"RECORD_NONPOSITIVE","scalar={}",record.rawImpactScalar());return null;}
         if(!pair.dimension().equals(record.dimension())){if(RogTrace.sample(Stage.R03,"RECORD_DIMENSION_MISMATCH"))RogTrace.detail(Stage.R03,"RECORD_DIMENSION_MISMATCH","expected={} actual={}",pair.dimension(),record.dimension());return null;}
         if(!SableConsumerTargets.sourceRecordValid(record)){if(RogTrace.sample(Stage.R03,"RECORD_SOURCE_INVALID"))RogTrace.detail(Stage.R03,"RECORD_SOURCE_INVALID","runtimeA={} runtimeB={}",record.idA(),record.idB());return null;}
         try {
@@ -157,7 +156,7 @@ final class BilateralContactSurface {
                     }
                     return null;
                 }
-                if(!shapes.budgetExhausted()&&candidates.size()>1){
+                if(!shapes.budgetExhausted()&&candidates.size()>1&&StabilizerSettings.current().diagonalFacesAuthority()){
                     var chosen=dominantFace(candidates,rawA,rawB);
                     if(chosen!=null){candidates.clear();candidates.add(chosen);
                         if(RogTrace.sample(Stage.R03,"STABILIZER_DIAGONAL_FACE"))RogTrace.detail(Stage.R03,"STABILIZER_DIAGONAL_FACE","chosenA={} chosenB={} authority=EXPERIMENTAL_GEOMETRY",chosen.inwardA(),chosen.inwardB());}
@@ -326,20 +325,20 @@ final class BilateralContactSurface {
             if(!linked.isEmpty())helperGroups.computeIfAbsent(key,k->new ArrayList<>()).add(new Helper(helper.frame(),linked));
         }
         var completed=new LinkedHashSet<Match>();
-        int checked=0;boolean incomplete=false;int reservedA=0,reservedB=0,partials=0;
+        int checked=0;boolean incomplete=false;
         for(var group:groups.values()){
             if(checked>=maxChecks||completed.size()>=MAX_PAIRS||source.budgetExhausted()){
                 incomplete=true;if(RogTrace.sample(Stage.R04,"SURFACE_GROUP_BUDGET"))RogTrace.detail(Stage.R04,"SURFACE_GROUP_BUDGET","checked={} maxChecks={} completedPairs={} maxPairs={}",checked,maxChecks,completed.size(),MAX_PAIRS);break;
             }
             var search=new Search(group.getFirst(),source,maxChecks-checked,MAX_PAIRS-completed.size());
             completed.addAll(search.run(group,helperGroups.getOrDefault(new FrameKey(group.getFirst()),List.of())));
-            checked+=search.checks;reservedA+=search.partialReservedA;reservedB+=search.partialReservedB;partials+=search.partialComponents;
+            checked+=search.checks;
             if(search.incomplete||search.anyIncomplete)incomplete=true;
             if(source.budgetExhausted())break;
         }
         return new Result(new ArrayList<>(completed),checked,incomplete,
                 incomplete?(completed.isEmpty()?"SURFACE_BUDGET":"PARTIAL_CERTIFIED_COMPONENTS"):
-                completed.isEmpty()?"NO_POSITIVE_FACE":"BILATERAL_SURFACE",reservedA,reservedB,partials);
+                completed.isEmpty()?"NO_POSITIVE_FACE":"BILATERAL_SURFACE");
     }
     private static final class Search {
         final Frame frame;
@@ -355,8 +354,6 @@ final class BilateralContactSurface {
         final ArrayDeque<Pair> frontier=new ArrayDeque<>();
         int checks;
         boolean incomplete,anyIncomplete;
-        /** pleaseFix §46.5: unresolved frontier shares of adopted partial components. */
-        int partialReservedA,partialReservedB,partialComponents;
         Search(Frame frame,ShapeReader source,int maxChecks,int maxPairs){
             this.frame=frame;this.source=source;this.maxChecks=maxChecks;this.maxPairs=maxPairs;
         }
@@ -437,47 +434,12 @@ final class BilateralContactSurface {
                         if(failedComponents.contains(anchor)){anyIncomplete=true;continue;}
                         if(!enqueue(anchor))continue;
                         drain();
-                        if(incomplete&&adoptPartial(authorization,anchor))continue;
                         if(incomplete){if(RogTrace.sample(Stage.R04,"COMPONENT_DISCARDED"))RogTrace.detail(Stage.R04,"COMPONENT_DISCARDED","anchorA={} anchorB={} discardedPairs={} priorCertified={} checks={}",pa,pb,active.size(),complete.size(),checks);failedComponents.addAll(queued);failedComponents.add(anchor);active.clear();frontier.clear();break;}
                         if(RogTrace.sample(Stage.R04,"COMPONENT_CLOSED"))RogTrace.detail(Stage.R04,"COMPONENT_CLOSED","anchorA={} anchorB={} pairs={} checked={}",pa,pb,active.size(),checks);
                         if(authorizedComponent(authorization))complete.putAll(active); // ONLY a closed, source-linked component.
                         else if(RogTrace.evidenceSlot(Stage.R04,"EXACT_HELPER_UNLINKED"))RogTrace.detail(Stage.R04,"EXACT_HELPER_UNLINKED","pairs={} authority=NONE",active.size());
                     }
                 }
-        }
-        /** pleaseFix (IDS 1.0.16 §46.5): a component whose traversal stopped (budget or an
-         * unreadable neighbor) keeps the pairs that were each individually proved by the strict
-         * bilateral overlap and connected to the anchor. The unexplored frontier is reserved as
-         * unresolved shares (never redistributed to the adopted pairs). The anchor pair itself
-         * must be proved and the component linked to an authorized witness without new reads. */
-        private boolean adoptPartial(List<Frame> authorization,Pair anchor){
-            if(!active.containsKey(anchor))return false;
-            if(!authorization.isEmpty()){
-                boolean linked=false;
-                for(var witness:authorization){
-                    for(var pa:SableConsumerTargets.cells(witness.contactA())){
-                        for(var pb:SableConsumerTargets.cells(witness.contactB()))
-                            if(active.containsKey(new Pair(pa,pb))&&cellsA.get(pa)!=null&&cellsB.get(pb)!=null
-                                    &&anchorFace(witness,cellsA.get(pa),0)&&anchorFace(witness,cellsB.get(pb),1)){linked=true;break;}
-                        if(linked)break;
-                    }
-                    if(linked)break;
-                }
-                if(!linked)return false;
-            }
-            if(complete.size()+active.size()>maxPairs)return false;
-            var frontierA=new HashSet<BlockPos>();var frontierB=new HashSet<BlockPos>();
-            for(var p:queued)if(!active.containsKey(p)){frontierA.add(p.a());frontierB.add(p.b());}
-            for(var p:frontier){frontierA.add(p.a());frontierB.add(p.b());}
-            for(var p:active.keySet()){frontierA.remove(p.a());frontierB.remove(p.b());}
-            int ra=Math.max(1,frontierA.size()),rb=Math.max(1,frontierB.size());
-            complete.putAll(active);
-            partialReservedA+=ra;partialReservedB+=rb;partialComponents++;anyIncomplete=true;
-            if(RogTrace.evidenceSlot(Stage.R04,"PLEASEFIX_PARTIAL_COMPONENT"))RogTrace.detail(Stage.R04,"PLEASEFIX_PARTIAL_COMPONENT","anchorA={} anchorB={} adoptedPairs={} reservedA={} reservedB={} checks={} authority=VERIFIED_PAIRS_ONLY",anchor.a(),anchor.b(),active.size(),ra,rb,checks);
-            failedComponents.addAll(queued);failedComponents.add(anchor);
-            for(var p:active.keySet())failedComponents.remove(p);
-            active.clear();frontier.clear();queued.clear();
-            return true;
         }
         private void drain(){
             while(!frontier.isEmpty()&&!incomplete){

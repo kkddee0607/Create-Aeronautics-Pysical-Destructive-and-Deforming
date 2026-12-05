@@ -204,13 +204,15 @@ public final class StressRuntime {
         { if(RogTrace.legacySlot(LogSelection.Channel.STRESS)) log.info("[PDD-STRESS-LEDGER] phase=START records={} depth={} nodes={} globalWork={} minQ={} ttl={} activeRecords={} archivedRecords={} activeBytes={} recovery=FROZEN_GRAPH_SAME_Q_STABLE_APPLY_ID",
                 journal.size(),policy.maxDepth(),policy.maxNodes(),workCap,policy.minQ(),policy.ttlTicks(),journal.activeCount(),journal.archivedCount(),journal.activeBytes()); }
     }
-    static Policy configuredPolicy(){
-        Policy d=Policy.defaults().withRootResponse(true).withParcelMerge(true).withRootBoundary(true);
+    private static Policy configuredPolicy(){
+        Policy d=Policy.defaults().withRootResponse(Boolean.parseBoolean(System.getProperty("pdd.stressRootResponse","true")));
         try{return new Policy(Integer.getInteger("pdd.stressDepth",d.maxDepth()),
                 Integer.getInteger("pdd.stressMaxNodes",d.maxNodes()),
                 Math.min(MAX_WORK,Integer.getInteger("pdd.stressMaxNodesPerTick",d.maxNodesPerTick())),
                 Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks(),d.rootResponse(),
-                d.parcelMerge(),d.rootBoundary());}
+                // stabilizerFix S2 (IDS 1.0.13 §43.11): only NEW reservations in EXPERIMENTAL; old
+                // durable reservations keep the policy they were written with (journal v4/v5).
+                com.physicaldestroydeform.collision.StabilizerSettings.current().stressParcelsAuthority());}
         catch(RuntimeException invalid){return d;}
     }
     private void add(Entry entry,boolean restored){
@@ -554,7 +556,7 @@ public final class StressRuntime {
                 // Before the last root, no derived plan can exist. Persist its
                 // frozen observations, but do not repeatedly CAS the entire
                 // growing graph. Validate once at the root publication barrier.
-                if(!job.session.rootsExpanded()||r.policy().rootBoundary()&&!job.session.finished()){
+                if(!job.session.rootsExpanded()){
                     if(!job.repairing)journal.snapshot(job.id,job.snapshot);
                     return;
                 }

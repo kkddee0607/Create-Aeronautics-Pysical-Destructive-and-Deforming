@@ -26,7 +26,7 @@ import java.util.function.Function;
 public final class ContactCreditLedger {
     public static final String LEGACY_ALGORITHM_REVISION = "PDD-IDS-1.0.7/0.4.1-spreadFix-MULTIFACE-70-30";
     public static final String PREVIOUS_ALGORITHM_REVISION = "PDD-IDS-1.0.9/0.6.1-CONTACT-ELASTIC-CHAIN";
-    public static final String ALGORITHM_REVISION = "PDD-IDS-1.0.20/0.6.2-MOMENTUM-F-FIRST";
+    public static final String ALGORITHM_REVISION = "PDD-IDS-1.0.10/0.6.1-rootFix-DIRECTIONAL-COMPONENTS-ALPHA04";
     // Bounded but large enough for a 100x100 fully verified planar contact patch.
     public static final int MAX_TARGETS_PER_SIDE = 16_384;
     public static final int MAX_REGIONS = 2 * MAX_TARGETS_PER_SIDE;
@@ -34,7 +34,7 @@ public final class ContactCreditLedger {
     public static final long IDLE_TICKS = 600;
 
     /** Only sources with a demonstrated common cause may share a CreditId. */
-    public enum Source { MOMENTUM, SOLVER_VERIFIED, SABLE_POST_EFFECT, SPECIAL_CALLBACK_HINT }
+    public enum Source { SOLVER_VERIFIED, SABLE_POST_EFFECT, SPECIAL_CALLBACK_HINT }
     public enum Status { ISSUED, DUPLICATE_CAUSE, INVALID_TARGET_SET, LEDGER_CAPACITY, INSUFFICIENT_EVIDENCE, HINT_NOT_AUTHORITATIVE }
     public record CreditId(GameImpactCredit.Pair pair, long episodeGeneration) {
         public CreditId {
@@ -140,8 +140,8 @@ public final class ContactCreditLedger {
                 && now - e.getValue().tick > IDLE_TICKS);
     }
 
-    /** The caller supplies a sealed game budget; the ledger checks target identities and deduplicates causes. */
-    public Grant issue(GameImpactCredit.Pair pair, GameImpactCredit.Budget decision,
+    /** The caller must first pass GameImpactCredit's ARMED/new-approach gate. */
+    public Grant issue(GameImpactCredit.Pair pair, GameImpactCredit.Decision decision,
                        Source source, List<Region> evidence) {
         var validation=validateSeeds(pair,decision,source,evidence,false,0,0);
         CreditId id=validation.id();
@@ -164,7 +164,7 @@ public final class ContactCreditLedger {
         SeedValidation(CreditId id,Status status,Set<GameImpactCredit.Target> a,Set<GameImpactCredit.Target> b){this(id,status,a,b,status.name());}
     }
     private static SeedValidation invalidSeeds(CreditId id,String reason){return new SeedValidation(id,Status.INVALID_TARGET_SET,Set.of(),Set.of(),reason);}
-    private SeedValidation validateSeeds(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    private SeedValidation validateSeeds(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                          Source source,List<Region> evidence,boolean materialOnly,int reservedA,int reservedB){
         Objects.requireNonNull(pair); Objects.requireNonNull(decision);
         Objects.requireNonNull(source); Objects.requireNonNull(evidence);
@@ -190,7 +190,7 @@ public final class ContactCreditLedger {
         for(Region region:evidence) {
             if (region==null) return invalidSeeds(id,"NULL_REGION");
             if(region.ownerLocalPatch()){
-                if(!materialOnly||source!=Source.SABLE_POST_EFFECT&&source!=Source.MOMENTUM)return invalidSeeds(id,"PATCH_SOURCE_NOT_AUTHORIZED");
+                if(!materialOnly||source!=Source.SABLE_POST_EFFECT)return invalidSeeds(id,"PATCH_SOURCE_NOT_AUTHORIZED");
                 var target=region.a()!=null?region.a():region.b();var prior=model.putIfAbsent(target,region.opposingCandidates());
                 if(prior!=null&&!prior.equals(region.opposingCandidates()))return invalidSeeds(id,"PATCH_MODEL_CONFLICT");
             }else{
@@ -240,7 +240,7 @@ public final class ContactCreditLedger {
      * connected World/Plot neighbors. Keep GameImpactCredit's approval/cap as
      * ONE cause envelope; only the sealed per-block F-derived Q can be spent.
      * Legacy issue() remains available to verify pre-colFix regression contracts. */
-    public Grant issuePropagated(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    public Grant issuePropagated(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                  Source source,List<Region> evidence,
                                  ForcePropagation.NeighborReader neighbors,
                                  java.util.function.Function<String,com.physicaldestroydeform.MaterialProperties> materials,
@@ -251,7 +251,7 @@ public final class ContactCreditLedger {
     /** A non-null direction map selects the bounded owner-local propagation
      * engine, including its bounded UNKNOWN-direction fallback. The original
      * signature remains for historical pure regression fixtures. */
-    public Grant issuePropagated(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    public Grant issuePropagated(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                  Source source,List<Region> evidence,
                                  ForcePropagation.NeighborReader neighbors,
                                  java.util.function.Function<String,com.physicaldestroydeform.MaterialProperties> materials,
@@ -263,7 +263,7 @@ public final class ContactCreditLedger {
     }
     /** Trace is delivered only after a credit is successfully sealed; the
      * in-memory ledger never owns the potentially large edge records. */
-    public Grant issuePropagated(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    public Grant issuePropagated(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                  Source source,List<Region> evidence,
                                  ForcePropagation.NeighborReader neighbors,
                                  java.util.function.Function<String,com.physicaldestroydeform.MaterialProperties> materials,
@@ -274,7 +274,7 @@ public final class ContactCreditLedger {
         return issuePropagatedInternal(pair,decision,source,evidence,neighbors,t->Objects.requireNonNull(materials.apply(t.fingerprint()),"missing material"),
                 forces,damage,directions,trace,materials,false,null,false,0,0,null);
     }
-    public Grant issuePropagatedTargets(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    public Grant issuePropagatedTargets(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                  Source source,List<Region> evidence,ForcePropagation.NeighborReader neighbors,
                                  java.util.function.Function<GameImpactCredit.Target,com.physicaldestroydeform.MaterialProperties> materials,
                                  GameImpactCredit.Settings forces,com.physicaldestroydeform.DamageModel.Settings damage,
@@ -284,7 +284,7 @@ public final class ContactCreditLedger {
         return issuePropagatedTargets(pair,decision,source,evidence,neighbors,materials,forces,damage,directions,
                 trace,legacyMaterials,null);
     }
-    public Grant issuePropagatedTargets(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    public Grant issuePropagatedTargets(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                  Source source,List<Region> evidence,ForcePropagation.NeighborReader neighbors,
                                  Function<GameImpactCredit.Target,MaterialProperties> materials,
                                  GameImpactCredit.Settings forces,DamageModel.Settings damage,
@@ -297,7 +297,7 @@ public final class ContactCreditLedger {
     }
     /** Current runtime: one authorized source envelope, independently verified
      * direct/closed-surface seeds, and non-spendable ambiguous contact slots. */
-    public Grant issueContactSeeds(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    public Grant issueContactSeeds(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                   Source source,List<Region> evidence,int reservedA,int reservedB,
                                   ForcePropagation.NeighborReader neighbors,Function<GameImpactCredit.Target,MaterialProperties> materials,
                                   GameImpactCredit.Settings forces,DamageModel.Settings damage,
@@ -306,7 +306,7 @@ public final class ContactCreditLedger {
                                   ForcePropagation.CrossOwnerContext crossOwner){
         return issueContactSeeds(pair,decision,source,evidence,reservedA,reservedB,neighbors,materials,forces,damage,directions,trace,crossOwner,null);
     }
-    Grant issueContactSeeds(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    Grant issueContactSeeds(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                   Source source,List<Region> evidence,int reservedA,int reservedB,
                                   ForcePropagation.NeighborReader neighbors,Function<GameImpactCredit.Target,MaterialProperties> materials,
                                   GameImpactCredit.Settings forces,DamageModel.Settings damage,
@@ -316,7 +316,7 @@ public final class ContactCreditLedger {
         return issuePropagatedInternal(pair,decision,source,evidence,neighbors,materials,forces,damage,
                 directions==null?Map.of():directions,trace,null,true,crossOwner,true,reservedA,reservedB,regionalDirections);
     }
-    private Grant issuePropagatedInternal(GameImpactCredit.Pair pair,GameImpactCredit.Budget decision,
+    private Grant issuePropagatedInternal(GameImpactCredit.Pair pair,GameImpactCredit.Decision decision,
                                  Source source,List<Region> evidence,ForcePropagation.NeighborReader neighbors,
                                  Function<GameImpactCredit.Target,MaterialProperties> materials,
                                  GameImpactCredit.Settings forces,DamageModel.Settings damage,
@@ -548,12 +548,12 @@ public final class ContactCreditLedger {
                 received+=retained;
                 if(components!=null&&retained>0){
                     var directionsForGroup=regionalDirections.getOrDefault(new SeedContact(seed,possible),List.of());
-                    if(directionsForGroup.isEmpty())directionsForGroup=List.of(new ForcePropagation.Orientation(null,"MIXED_DIRECTION"));
+                    if(directionsForGroup.isEmpty())directionsForGroup=List.of(new ForcePropagation.Orientation(null,"DCRT_CONFLICT"));
                     var byDirection=components.computeIfAbsent(seed,k->new HashMap<>());
                     double remaining=retained;
                     for(int i=0;i<directionsForGroup.size();i++){
                         var d=directionsForGroup.get(i);
-                        if(!d.verified())d=new ForcePropagation.Orientation(null,"MIXED_DIRECTION");
+                        if(!d.verified())d=new ForcePropagation.Orientation(null,"DCRT_CONFLICT");
                         double amount=i==directionsForGroup.size()-1?remaining:Math.min(remaining,retained/directionsForGroup.size());
                         remaining-=amount;byDirection.merge(d,amount,Double::sum);
                     }
@@ -607,7 +607,7 @@ public final class ContactCreditLedger {
         var out=new ArrayList<Share>(plan.shares().size());
         for(var node:plan.shares()) {
             double q=node.finalQ()*factor;
-            out.add(new Share(node.target(),q));
+            out.add(new Share(node.target(),q<ForcePropagation.minimumIssuedQ()?0:q));
         }
         return List.copyOf(out);
     }
