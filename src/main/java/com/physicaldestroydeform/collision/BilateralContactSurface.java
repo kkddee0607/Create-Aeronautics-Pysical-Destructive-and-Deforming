@@ -103,9 +103,6 @@ final class BilateralContactSurface {
         return frameFromRecord(pair,record,tick,List.of(),true,shapes);
     }
     static List<Frame> exactFrames(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,ShapeReader shapes){
-        if(!StabilizerSettings.current().solomonAuthority()||!StabilizerSettings.current().diagonalFacesAuthority()){
-            var f=fromRecord(pair,record,tick,pre,shapes);return f==null?List.of():List.of(f);
-        }
         var candidates=new ArrayList<Frame>();
         var f=frameFromRecord(pair,record,tick,pre,false,shapes,candidates);
         if(f!=null)candidates.add(f);
@@ -117,7 +114,6 @@ final class BilateralContactSurface {
     private static Frame frameFromRecord(GameImpactCredit.Pair pair,Contact record,long tick,List<CollisionFrame.Snapshot> pre,boolean localPatch,ShapeReader shapes,List<Frame> exactCandidates) {
         if(pair==null||record==null){if(RogTrace.sample(Stage.R03,"RECORD_MISSING"))RogTrace.detail(Stage.R03,"RECORD_MISSING","pair={} recordPresent={}",pair,record!=null);return null;}
         if(record.serverTick()!=tick){if(RogTrace.sample(Stage.R03,"RECORD_TICK_MISMATCH"))RogTrace.detail(Stage.R03,"RECORD_TICK_MISMATCH","actual={} expected={}",record.serverTick(),tick);return null;}
-        if(record.rawImpactScalar()<=0){if(RogTrace.sample(Stage.R03,"RECORD_NONPOSITIVE"))RogTrace.detail(Stage.R03,"RECORD_NONPOSITIVE","scalar={}",record.rawImpactScalar());return null;}
         if(!pair.dimension().equals(record.dimension())){if(RogTrace.sample(Stage.R03,"RECORD_DIMENSION_MISMATCH"))RogTrace.detail(Stage.R03,"RECORD_DIMENSION_MISMATCH","expected={} actual={}",pair.dimension(),record.dimension());return null;}
         if(!SableConsumerTargets.sourceRecordValid(record)){if(RogTrace.sample(Stage.R03,"RECORD_SOURCE_INVALID"))RogTrace.detail(Stage.R03,"RECORD_SOURCE_INVALID","runtimeA={} runtimeB={}",record.idA(),record.idB());return null;}
         try {
@@ -161,7 +157,7 @@ final class BilateralContactSurface {
                     }
                     return null;
                 }
-                if(!shapes.budgetExhausted()&&candidates.size()>1&&StabilizerSettings.current().diagonalFacesAuthority()){
+                if(!shapes.budgetExhausted()&&candidates.size()>1){
                     var chosen=dominantFace(candidates,rawA,rawB);
                     if(chosen!=null){candidates.clear();candidates.add(chosen);
                         if(RogTrace.sample(Stage.R03,"STABILIZER_DIAGONAL_FACE"))RogTrace.detail(Stage.R03,"STABILIZER_DIAGONAL_FACE","chosenA={} chosenB={} authority=EXPERIMENTAL_GEOMETRY",chosen.inwardA(),chosen.inwardB());}
@@ -455,7 +451,7 @@ final class BilateralContactSurface {
          * unresolved shares (never redistributed to the adopted pairs). The anchor pair itself
          * must be proved and the component linked to an authorized witness without new reads. */
         private boolean adoptPartial(List<Frame> authorization,Pair anchor){
-            if(!PleaseFixSettings.partialComponentsActive()||!active.containsKey(anchor))return false;
+            if(!active.containsKey(anchor))return false;
             if(!authorization.isEmpty()){
                 boolean linked=false;
                 for(var witness:authorization){

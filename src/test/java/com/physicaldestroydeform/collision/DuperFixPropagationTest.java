@@ -75,13 +75,9 @@ class DuperFixPropagationTest {
         assertTrue(trace.stream().filter(t->t instanceof ForcePropagation.Edge)
                 .map(t->(ForcePropagation.Edge)t).allMatch(e->e.sentF()>=1));
     }
-    @Test void fiveBlockLinePreservesNineUnitsOfDamageBudget() {
-        var blocks=Set.of("0,0,0","1,0,0","2,0,0","3,0,0","4,0,0");
-        var result=plan(blocks,100,new FrameMath.Vec(1,0,0),new ArrayList<>());
-        balanced(result);
-        assertArrayEquals(new double[]{4.8,2.3,1.05,.425,.425},
-                result.shares().stream().mapToDouble(ForcePropagation.Share::finalQ).toArray(),1e-9);
-        assertEquals(9,result.finalQ(),1e-9);
+    @Test void fiveBlockLinePreservesNineUnitsOfDamageBudget(){
+        var result=plan(Set.of("0,0,0","1,0,0","2,0,0","3,0,0","4,0,0"),100,new FrameMath.Vec(1,0,0),new ArrayList<>());
+        balanced(result);assertArrayEquals(new double[]{4.8,2.3,1.05,.425,.425},result.shares().stream().mapToDouble(ForcePropagation.Share::finalQ).toArray(),1e-9);assertEquals(9,result.finalQ(),1e-9);
     }
     @Test void diamondMergeCannotMintExtraForce() {
         var r=plan(Set.of("0,0,0","1,0,0","0,0,1","1,0,1"),100,

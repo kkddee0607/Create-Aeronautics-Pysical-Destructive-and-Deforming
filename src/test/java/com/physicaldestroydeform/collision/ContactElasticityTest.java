@@ -20,12 +20,8 @@ class ContactElasticityTest {
         return new GameImpactCredit.Target(owner.stableKey(),x+",0,0","minecraft:stone");
     }
     private static MaterialProperties material(int e){return new MaterialProperties(0,1024,0,e,false);}
-    private static GameImpactCredit.Decision decision(){
-        var gate=new GameImpactCredit(FORCES);
-        gate.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));
-        gate.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
-        var result=gate.step(new GameImpactCredit.Frame(PAIR,3,
-                List.of(new GameImpactCredit.ObservedForce(1,2,200,0)),false,true,A,B));
+    private static GameImpactCredit.Budget decision(){
+        var result=GameImpactCredit.measured(200,3,3,FORCES);
         assertTrue(result.credited());
         return result;
     }
@@ -154,8 +150,7 @@ class ContactElasticityTest {
     @Test void nonfiniteInitialBudgetRejectedWithoutCredit(){
         var good=decision();
         for(double bad:List.of(Double.NaN,Double.POSITIVE_INFINITY)){
-            var corrupt=new GameImpactCredit.Decision(good.phase(),good.reason(),bad,good.issuedQ(),good.allocation(),
-                    good.episode(),good.episodeGeneration(),good.authorizationTick(),good.tick(),good.policyRevision());
+            var corrupt=new GameImpactCredit.Budget(bad,good.issuedQ(),good.allocation(),good.episodeGeneration(),good.tick());
             var ledger=new ContactCreditLedger();
             var grant=ledger.issuePropagatedTargets(PAIR,corrupt,ContactCreditLedger.Source.SABLE_POST_EFFECT,
                     List.of(new ContactCreditLedger.Region(A,B)),(from,x,y,z)->ForcePropagation.Probe.empty(),

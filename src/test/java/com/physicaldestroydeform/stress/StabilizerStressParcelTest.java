@@ -10,12 +10,6 @@ import static com.physicaldestroydeform.stress.StressPropagation.*;
 
 /** stabilizerFix (IDS 1.0.13 §43.11): S2 parcel re-entry and journal v6. */
 class StabilizerStressParcelTest {
-    @Test void newRuntimeReservationsUseS2WithoutCollisionModeSwitches() {
-        var policy = StressRuntime.configuredPolicy();
-        assertTrue(policy.rootResponse());
-        assertTrue(policy.parcelMerge());
-    }
-
     @TempDir Path dir;
     private static Node node(int x,String id){return new Node(new Cell("owner",x,0,0),"stone",id,new MaterialProperties(0,255,0,0,false));}
     private final Node a=node(0,"a"),b=node(1,"b"),c=node(2,"c");

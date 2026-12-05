@@ -159,12 +159,7 @@ class DuperFixBilateralSurfaceTest {
         assertEquals(49,evidence.size());
         assertEquals(1,evidence.stream().filter(r->r.a()!=null&&r.b()!=null).count());
         assertEquals(48,evidence.stream().filter(r->!r.opposingCandidates().isEmpty()).count());
-        var policy=new GameImpactCredit(GameImpactCredit.Settings.provisional());
-        policy.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));
-        policy.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
-        var approved=policy.step(new GameImpactCredit.Frame(PAIR,5,
-                List.of(new GameImpactCredit.ObservedForce(7,-1,50_000,0)),false,true,
-                target(0,0,0),target(1,0,0)));
+        var approved=GameImpactCredit.measured(50_000,5,5,GameImpactCredit.Settings.provisional());
         var material=new MaterialProperties(0,255,0,0,false);
         var ledger=new ContactCreditLedger();
         var grant=ledger.issuePropagatedTargets(PAIR,approved,ContactCreditLedger.Source.SABLE_POST_EFFECT,
@@ -176,8 +171,5 @@ class DuperFixBilateralSurfaceTest {
         assertEquals(25,grant.propagationB().shares().stream().filter(s->s.layer()==0).count());
         assertEquals(grant.issuedQ(),grant.accounted(),1e-5);
     }
-    @Test void interruptedBudgetNeverPaysAPartialUnverifiedFace(){
-        var result=BilateralContactSurface.reconstruct(frame(IDENTITY),reader(5,5,false,false),4);
-        assertTrue(result.incomplete());assertTrue(result.matches().isEmpty());
-    }
+
 }

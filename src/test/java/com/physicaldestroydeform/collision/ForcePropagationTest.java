@@ -224,9 +224,7 @@ class ForcePropagationTest {
         var pair=GameImpactCredit.Pair.canonical("run","minecraft:overworld",
                 new GameImpactCredit.Owner(WORLD,1),new GameImpactCredit.Owner(PLOT,1));
         var q=FORCE.candidate(1e10);
-        var d=new GameImpactCredit.Decision(GameImpactCredit.Phase.ACTIVE,
-                GameImpactCredit.Reason.APPROVED,1e10,q,new GameImpactCredit.Allocation(q/2,q/2,0),
-                1,1,10,10,GameImpactCredit.POLICY_REVISION);
+        var d=new GameImpactCredit.Budget(1e10,q,new GameImpactCredit.Allocation(q/2,q/2,0),1,10);
         var r=new ContactCreditLedger().issuePropagated(pair,d,
                 ContactCreditLedger.Source.SABLE_POST_EFFECT,
                 List.of(new ContactCreditLedger.Region(at(pair.a().stableKey(),0,0,0),
@@ -240,9 +238,7 @@ class ForcePropagationTest {
         var pair=GameImpactCredit.Pair.canonical("run","minecraft:overworld",
                 new GameImpactCredit.Owner(WORLD,1),new GameImpactCredit.Owner(PLOT,1));
         double q=FORCE.candidate(100);
-        var d=new GameImpactCredit.Decision(GameImpactCredit.Phase.ACTIVE,
-                GameImpactCredit.Reason.APPROVED,100,q,new GameImpactCredit.Allocation(q/2,q/2,0),
-                1,1,10,10,GameImpactCredit.POLICY_REVISION);
+        var d=new GameImpactCredit.Budget(100,q,new GameImpactCredit.Allocation(q/2,q/2,0),1,10);
         var evidence=List.of(new ContactCreditLedger.Region(at(pair.a().stableKey(),0,0,0),
                 at(pair.b().stableKey(),0,0,0)));
         var ledger=new ContactCreditLedger();

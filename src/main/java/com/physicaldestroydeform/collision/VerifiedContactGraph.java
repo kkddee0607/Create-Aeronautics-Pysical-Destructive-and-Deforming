@@ -37,7 +37,7 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
     private static final double STILL_SPEED=1.0e-3;
     private static final Vec ZERO=new Vec(0,0,0);
     private static final Pose WORLD_POSE=new Pose(ZERO,ZERO,new Vec(1,1,1),0,0,0,1);
-    private static final int MAX_FRAME_EDGES=NativeEffectGroups.MAX_RECORDS;
+    private static final int MAX_FRAME_EDGES=com.physicaldestroydeform.diagnostics.NativeCollisionTelemetry.CAPACITY;
     private static final int MAX_CACHED_CELLS=4096;
     private static final int MAX_CACHED_ENDPOINTS=2*MAX_FRAME_EDGES;
     private static final int MAX_PRE_FRAMES=256;
@@ -503,7 +503,7 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
     private static NativeFrames nativeFrames(Pair pair,Contact c,List<CollisionFrame.Snapshot> pre) {
         if(pair==null||c==null||pre==null||c.serverTick()<0
                 ||!pair.dimension().equals(c.dimension())||!SableConsumerTargets.sourceRecordValid(c)
-                ||c.rawImpactScalar()<=0)return null;
+                )return null;
         try {
             Owner a=owner(pair,c.idA(),c.frameA()),b=owner(pair,c.idB(),c.frameB());
             if(a==null||b==null||a.equals(b))return null;
@@ -607,7 +607,7 @@ public final class VerifiedContactGraph implements ForcePropagation.CrossOwnerCo
     static Geometry geometry(Pair pair,Contact c,List<CollisionFrame.Snapshot> pre) {
         if(pair==null||c==null||pre==null||c.capSaturated()||c.serverTick()<0
                 ||!pair.dimension().equals(c.dimension())||!SableConsumerTargets.sourceRecordValid(c)
-                ||c.rawImpactScalar()<=0)return null;
+                )return null;
         try {
             Owner a=owner(pair,c.idA(),c.frameA()),b=owner(pair,c.idB(),c.frameB());
             if(a==null||b==null||a.equals(b))return null;

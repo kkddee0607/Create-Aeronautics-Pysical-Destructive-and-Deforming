@@ -16,18 +16,13 @@ class SuperFixLedgerTraceTest {
     private static GameImpactCredit.Target at(String owner,int x) {
         return new GameImpactCredit.Target(owner,x+",0,0","minecraft:stone|solid");
     }
-    private static GameImpactCredit.Decision approval() {
-        var gate=new GameImpactCredit(new GameImpactCredit.Settings(2,2,0.25,64,2,4096,600));
-        gate.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));
-        gate.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
-        var result=gate.step(new GameImpactCredit.Frame(PAIR,3,
-                List.of(new GameImpactCredit.ObservedForce(1,2,100,0)),false,true,
-                at(PAIR.a().stableKey(),0),at(PAIR.b().stableKey(),0)));
+    private static GameImpactCredit.Budget approval() {
+        var result=GameImpactCredit.measured(100,3,3,new GameImpactCredit.Settings(2,2,.25,64));
         assertTrue(result.credited());
         return result;
     }
     private static ContactCreditLedger.Grant issue(ContactCreditLedger ledger,
-            GameImpactCredit.Decision approved,java.util.function.Consumer<ForcePropagation.Trace> sink) {
+            GameImpactCredit.Budget approved,java.util.function.Consumer<ForcePropagation.Trace> sink) {
         return ledger.issuePropagated(PAIR,approved,ContactCreditLedger.Source.SABLE_POST_EFFECT,
                 List.of(new ContactCreditLedger.Region(at(PAIR.a().stableKey(),0),
                         at(PAIR.b().stableKey(),0))),

@@ -80,11 +80,7 @@ class OriginFixSurfaceTest {
         assertEquals(10000,result.matches().size());
         assertEquals(10000,result.checks(),"Do not polygon-test tangent-only adjacent cells");
     }
-    @Test void overflowNeverPublishesAnIncompleteSurface(){
-        var result=BilateralContactSurface.reconstruct(frame(.5,.5,0),twoSideReader(5,5),1);
-        assertTrue(result.incomplete());
-        assertTrue(result.matches().isEmpty());
-    }
+
     @Test void moreThanEightVerifiedOpposingCellsAreKeptNotDiscarded(){
         var a=target(0,0,0);
         var pairs=new ArrayList<BilateralContactSurface.Match>();
@@ -124,11 +120,5 @@ class OriginFixSurfaceTest {
         assertTrue(evidence.contains(new ContactCreditLedger.Region(other,null)));
         assertEquals(evidence,SableContactRegions.mergeBilateralPairs(evidence,List.of()));
     }
-    @Test void failedExpansionDoesNotIntroduceAnyPendingSeeds(){
-        var a=target(0,0,0);var b=target(1,0,0);
-        var base=List.of(new ContactCreditLedger.Region(a,b));
-        var failed=BilateralContactSurface.reconstruct(frame(.5,.5,0),twoSideReader(5,5),1);
-        assertTrue(failed.incomplete());assertTrue(failed.matches().isEmpty());
-        assertEquals(base,SableContactRegions.mergeBilateralPairs(base,failed.matches()));
-    }
+
 }

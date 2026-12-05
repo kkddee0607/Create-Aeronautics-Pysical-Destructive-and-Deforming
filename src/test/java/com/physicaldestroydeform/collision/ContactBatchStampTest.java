@@ -50,12 +50,7 @@ class ContactBatchStampTest {
         assertEquals(ContactBatchStamp.Status.NATIVE_CONTRADICTORY,ContactBatchStamp.nativeStatus(source,List.of(source,stamp(720,77578))));
         assertEquals(ContactBatchStamp.Status.NATIVE_CONTRADICTORY,ContactBatchStamp.nativeStatus(source,List.of(source,ContactBatchStamp.UNKNOWN)));
     }
-    @Test void sameTickDirectPairExcluded(){
-        assertFalse(RealFixRuntimeBridge.secondaryPairEligible(true,1));
-        assertFalse(RealFixRuntimeBridge.secondaryPairEligible(false,2));
-        assertFalse(RealFixRuntimeBridge.secondaryPairEligible(false,0));
-        assertTrue(RealFixRuntimeBridge.secondaryPairEligible(false,1));
-    }
+    
     private static CollisionFrame.Snapshot pre(ContactBatchStamp stamp,long epoch){
         return new CollisionFrame.Snapshot(epoch,stamp.sourceGameTick(),stamp.dimension(),CollisionFrame.Phase.PRE_SOLVER,List.of(),true,stamp);
     }

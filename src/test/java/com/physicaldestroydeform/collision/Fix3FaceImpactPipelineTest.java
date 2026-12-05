@@ -15,13 +15,8 @@ class Fix3FaceImpactPipelineTest {
         assertFalse(face.incomplete());assertEquals(25,face.matches().size());
         var regions=SableContactRegions.mergeBilateralPairs(roots,face.matches());
         var pair=SuperFixBilateralSurfaceTest.PAIR;
-        var credit=new GameImpactCredit(GameImpactCredit.Settings.provisional());
-        credit.step(new GameImpactCredit.Frame(pair,1,List.of(),true,false,null,null));
-        credit.step(new GameImpactCredit.Frame(pair,2,List.of(),true,false,null,null));
-        var huge=new GameImpactCredit.ObservedForce(-1,7,1e12,0);
-        var approved=credit.step(new GameImpactCredit.Frame(pair,3,List.of(huge),false,true,
-                roots.getFirst().a(),roots.getFirst().b()));
-        assertEquals(GameImpactCredit.Reason.APPROVED,approved.reason());
+        var approved=GameImpactCredit.measured(1e12,3,3,GameImpactCredit.Settings.provisional());
+        assertTrue(approved.credited());
         assertEquals(40_000_000d,approved.peakForce(),0);
 
         var ledger=new ContactCreditLedger();

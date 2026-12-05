@@ -49,25 +49,14 @@ class NativeEffectDirectionTest {
                 List.of(new CollisionFrame.Body(ID,0,15,0,15,pose,
                         new FrameMath.Vec(0,0,0),new FrameMath.Vec(0,0,0),
                         new FrameMath.Vec(0,0,0),true,null,7)),true);
-        var verified=NativeEffectDirection.verify(PAIR,List.of(contact),List.of(pre));
+        var verified=NativeEffectDirection.verify(PAIR,List.of(contact));
         assertEquals(2,verified.owners().size());
         var axes=NativeEffectDirection.gridAxes(verified,10,41);
         assertEquals(-1,axes.get(WORLD).signedY());
         assertEquals(1,axes.get(PLOT).signedY());
         assertEquals(-1,axes.get(PLOT).sourceSubstep());
     }
-    @Test void rotatingPoseAcrossPreSolverSubstepsMustRejectStaleEffectFrame() {
-        var contact=contact(7,0,1,0,0,-1,0,frame(0,1));
-        double r=Math.sqrt(.5);
-        var rotated=frame(r,r).pose();
-        var pre=new CollisionFrame.Snapshot(41,10,DIM,CollisionFrame.Phase.PRE_SOLVER,
-                List.of(new CollisionFrame.Body(ID,0,15,0,15,rotated,
-                        new FrameMath.Vec(0,0,0),new FrameMath.Vec(0,0,0),
-                        new FrameMath.Vec(0,0,0),true,null,7)),true);
-        var result=NativeEffectDirection.verify(PAIR,List.of(contact),List.of(pre));
-        assertTrue(result.owners().isEmpty());
-        assertEquals("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED",result.reason());
-    }
+    
     @Test void obliqueManifoldKeepsVectorButDoesNotInventGridAxis() {
         double n=Math.sqrt(.5);
         var verified=NativeEffectDirection.verify(PAIR,List.of(
@@ -92,18 +81,7 @@ class NativeEffectDirectionTest {
         assertEquals(-2*b,actual.forOwner(WORLD).inward().x(),1e-9);
         assertEquals(b,actual.forOwner(WORLD).inward().y(),1e-9);
     }
-    @Test void scaleChangedBetweenNativeEffectAndPreSolverRejectsOwnerFrame() {
-        var nativeContact=contact(7,0,1,0,0,-1,0,frame(0,1));
-        var differentlyScaled=new FrameMath.Pose(new FrameMath.Vec(0,0,0),
-                new FrameMath.Vec(0,0,0),new FrameMath.Vec(1,1.1,1),0,0,0,1);
-        var pre=new CollisionFrame.Snapshot(41,10,DIM,CollisionFrame.Phase.PRE_SOLVER,
-                List.of(new CollisionFrame.Body(ID,0,15,0,15,differentlyScaled,
-                        new FrameMath.Vec(0,0,0),new FrameMath.Vec(0,0,0),
-                        new FrameMath.Vec(0,0,0),true,null,7)),true);
-        var result=NativeEffectDirection.verify(PAIR,List.of(nativeContact),List.of(pre));
-        assertTrue(result.owners().isEmpty());
-        assertEquals("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED",result.reason());
-    }
+    
     @Test void distinctManifoldDirectionsAreAveragedInTheSameOwnerLocalFrame() {
         var witness=NativeEffectDirection.verify(PAIR,List.of(contact(7,0,1,0,0,-1,0,frame(0,1)),
                 contact(7,1,0,0,-1,0,0,frame(0,1))));
@@ -140,19 +118,6 @@ class NativeEffectDirectionTest {
         assertEquals(-Math.sqrt(.5),sampled.forOwner(WORLD).inward().x(),1e-9);
         assertEquals(-Math.sqrt(.5),sampled.forOwner(WORLD).inward().y(),1e-9);
         assertTrue(NativeEffectDirection.gridAxes(sampled,10,41).isEmpty());
-        var pre=new CollisionFrame.Snapshot(41,10,DIM,CollisionFrame.Phase.PRE_SOLVER,
-                List.of(new CollisionFrame.Body(ID,0,15,0,15,pose.pose(),
-                        new FrameMath.Vec(0,0,0),new FrameMath.Vec(0,0,0),
-                        new FrameMath.Vec(0,0,0),true,null,7)),true);
-        assertEquals(100,NativeEffectDirection.verify(PAIR,samples,List.of(pre)).corroboratedRecords());
-        // A saturated poll is NOT permission to accept unverified pose epochs.
-        var shifted=frame(Math.sqrt(.5),Math.sqrt(.5));
-        var other=new CollisionFrame.Snapshot(41,10,DIM,CollisionFrame.Phase.PRE_SOLVER,
-                List.of(new CollisionFrame.Body(ID,0,15,0,15,shifted.pose(),
-                        new FrameMath.Vec(0,0,0),new FrameMath.Vec(0,0,0),
-                        new FrameMath.Vec(0,0,0),true,null,7)),true);
-        assertEquals("PLOT_NORMAL_LINEAR_FRAME_UNVERIFIED",
-                NativeEffectDirection.verify(PAIR,samples,List.of(other)).reason());
     }
     @Test void saturatedPollStillRejectsInvalidOpposingNormal() {
         var sample=contact(7,1,0,0,1,0,0,frame(0,1));

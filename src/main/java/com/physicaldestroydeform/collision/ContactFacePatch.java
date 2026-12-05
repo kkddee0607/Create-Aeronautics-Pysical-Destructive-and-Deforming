@@ -27,7 +27,7 @@ final class ContactFacePatch {
     }
     private record Face(Cell cell,double plane,List<Point> polygon) {}
     private record Anchor(Contact source,Point a,Point b,List<Face> fa,List<Face> fb) {}
-    private record Group(long poll,ContactBatchStamp stamp,double scalar,long region,FrameMath.Pose a,FrameMath.Pose b,
+    private record Group(long poll,ContactBatchStamp stamp,long region,FrameMath.Pose a,FrameMath.Pose b,
                          int ax,int as,int bx,int bs,double pa,double pb) {}
     private record Piece(Face a,Face b,List<Point> polygon) {}
     private record FaceKey(int side,BlockPos pos,int axis,int sign) {}
@@ -82,17 +82,14 @@ final class ContactFacePatch {
                 // Ambiguous plane (not merely ambiguous cell along a seam) is not a patch witness.
                 double pa=fa.getFirst().plane(),pb=fb.getFirst().plane();
                 if(fa.stream().anyMatch(x->x.plane()!=pa)||fb.stream().anyMatch(x->x.plane()!=pb)){work.failure("PATCH_AMBIGUOUS_PLANE");continue;}
-                var key=new Group(w.source().pollId(),w.source().runtimeStamp(),w.source().rawImpactScalar(),w.region(),f.a(),f.b(),a,sign(f,0),b,sign(f,1),pa,pb);
+                var key=new Group(w.source().pollId(),w.source().runtimeStamp(),w.region(),f.a(),f.b(),a,sign(f,0),b,sign(f,1),pa,pb);
                 groups.computeIfAbsent(key,k->new ArrayList<>()).add(new Anchor(w.source(),point(f.contactA(),a),point(f.contactB(),b),fa,fb));
             }catch(Limit unknown){incomplete=true;if(reader.budgetExhausted()||work.used>=work.cap)break;}
             catch(RuntimeException invalid){incomplete=true;}
         }
-        if(RogTrace.evidenceSlot(Stage.R04,"PATCH_GROUP_SUMMARY")){
-            long withoutScalar=groups.keySet().stream().map(g->new Group(g.poll(),g.stamp(),0,g.region(),g.a(),g.b(),g.ax(),g.as(),g.bx(),g.bs(),g.pa(),g.pb())).distinct().count();
-            RogTrace.detail(Stage.R04,"PATCH_GROUP_SUMMARY","input={} groups={} scalarOnlySplits={} authorityRecords={} sourcePhase=LEGACY_UNKNOWN scalarMerge=FORBIDDEN",records.size(),groups.size(),groups.size()-withoutScalar,authority.size());
-        }
+        if(RogTrace.evidenceSlot(Stage.R04,"PATCH_GROUP_SUMMARY"))RogTrace.detail(Stage.R04,"PATCH_GROUP_SUMMARY","input={} geometryGroups={} witnesses={}",records.size(),groups.size(),authority.size());
         for(var item:groups.entrySet().stream().sorted(Map.Entry.comparingByKey(Comparator.comparingLong(Group::poll)
-                .thenComparingLong(Group::region).thenComparingDouble(Group::scalar).thenComparingInt(Group::ax).thenComparingInt(Group::as).thenComparingDouble(Group::pa)
+                .thenComparingLong(Group::region).thenComparingInt(Group::ax).thenComparingInt(Group::as).thenComparingDouble(Group::pa)
                 .thenComparingInt(Group::bx).thenComparingInt(Group::bs).thenComparingDouble(Group::pb))).toList()){
             var pending=new ArrayDeque<List<Anchor>>();pending.add(item.getValue());boolean partitionAttempted=false;
             while(!pending.isEmpty()){
@@ -216,7 +213,7 @@ final class ContactFacePatch {
     }
     private static void trace(String reason,Group g,int anchors,double area,int pairs,Work work){
         work.outcomes.merge(reason,1,Integer::sum);
-        if(RogTrace.periodic(Stage.R04,reason))RogTrace.detail(Stage.R04,reason,"pollId={} scalar={} planeA={} planeB={} axisA={} axisB={} anchors={} hullArea={} modelPairs={} work={} exactSubstep=false authority=GAME_PATCH",g.poll(),g.scalar(),g.pa(),g.pb(),g.ax(),g.bx(),anchors,area,pairs,work.used);
+        if(RogTrace.periodic(Stage.R04,reason))RogTrace.detail(Stage.R04,reason,"pollId={} planeA={} planeB={} axisA={} axisB={} anchors={} hullArea={} modelPairs={} work={} exactSubstep=false authority=GAME_PATCH",g.poll(),g.pa(),g.pb(),g.ax(),g.bx(),anchors,area,pairs,work.used);
     }
     private static Set<GameImpactCredit.Target> union(Set<GameImpactCredit.Target> a,Set<GameImpactCredit.Target> b){var s=new HashSet<>(a);s.addAll(b);return Set.copyOf(s);}
     private static int sign(Frame f,int side){var a=f.inward(side);return a.x()+a.y()+a.z();}

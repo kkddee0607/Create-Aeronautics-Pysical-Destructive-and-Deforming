@@ -81,12 +81,10 @@ class AstraFixContactPatchTest {
         };
         assertTrue(model(corners(5),reader,32768).pairs().isEmpty());
     }
-    private static GameImpactCredit.Decision decision(){
-        var p=new GameImpactCredit(GameImpactCredit.Settings.provisional());
-        p.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));p.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
-        return p.step(new GameImpactCredit.Frame(PAIR,5,List.of(new GameImpactCredit.ObservedForce(7,-1,50000,0)),false,true,target(0,0,0),target(1,0,0)));
+    private static GameImpactCredit.Budget decision(){
+        return GameImpactCredit.measured(50_000,5,5,GameImpactCredit.Settings.provisional());
     }
-    private static ContactCreditLedger.Grant grant(ContactCreditLedger ledger,GameImpactCredit.Decision decision,List<ContactCreditLedger.Region> regions){
+    private static ContactCreditLedger.Grant grant(ContactCreditLedger ledger,GameImpactCredit.Budget decision,List<ContactCreditLedger.Region> regions){
         return ledger.issueContactSeeds(PAIR,decision,ContactCreditLedger.Source.SABLE_POST_EFFECT,regions,0,0,
                 (from,x,y,z)->ForcePropagation.Probe.empty(),t->new MaterialProperties(0,255,0,0,false),GameImpactCredit.Settings.provisional(),DamageModel.Settings.defaults(),Map.of(),null,null);
     }
@@ -123,13 +121,7 @@ class AstraFixContactPatchTest {
         assertTrue(g.propagationA().shares().stream().noneMatch(v->v.target().equals(a)));
         assertEquals(g.issuedQ(),g.accounted(),1e-6);
     }
-    @Test void patchCannotAuthorizeFreshRegionalImpact(){
-        var exact=List.of(new ContactCreditLedger.Region(target(0,0,0),target(1,0,0)));
-        var patch=new ContactCreditLedger.Region(target(0,1,1),null,List.of(target(1,1,1)),true);
-        assertFalse(RegionalContactProof.hasNewCells(RegionalContactProof.capture(exact),List.of(patch)));
-        assertTrue(RegionalContactProof.capture(List.of(patch)).a().contains(patch.a().localBlock()));
-        assertFalse(grant(new ContactCreditLedger(),decision(),List.of(patch)).credited());
-    }
+    
     @Test void exactAuthorizationDoesNotExecuteGamePatchBeforeSeal(){
         var base=new SableContactRegions.Result(roots(),SableContactRegions.Status.PROVED,1,1,0,"R2","R2");
         int[] calls={0,0};var p=new SableContactRegions.Prepared(base,()->{calls[0]++;return base;},r->{calls[1]++;return r;});

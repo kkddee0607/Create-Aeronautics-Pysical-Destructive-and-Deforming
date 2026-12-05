@@ -12,15 +12,8 @@ final class FullSurfaceForceBudgetTest {
         String dim="minecraft:overworld";
         var pair=GameImpactCredit.Pair.canonical("one-session",dim,
                 new GameImpactCredit.Owner("PLOT:one",1),new GameImpactCredit.Owner("WORLD:"+dim,1));
-        var force=new GameImpactCredit.Settings(2,2,.161,1000000,2,4096,600);
-        var policy=new GameImpactCredit(force);
-        var plot=new GameImpactCredit.Target(pair.a().stableKey(),"0,0,0","minecraft:stone");
-        var world=new GameImpactCredit.Target(pair.b().stableKey(),"0,64,0","minecraft:stone");
-        var nativePoints=List.of(new GameImpactCredit.ObservedForce(7,-1,20000,0),
-                new GameImpactCredit.ObservedForce(7,-1,20000,1),
-                new GameImpactCredit.ObservedForce(7,-1,20000,2),
-                new GameImpactCredit.ObservedForce(7,-1,20000,3));
-        var decision=policy.step(new GameImpactCredit.Frame(pair,5,nativePoints,false,true,plot,world));
+        var force=new GameImpactCredit.Settings(2,2,.161,1000000);
+        var decision=GameImpactCredit.measured(20000,5,5,force);
         assertTrue(decision.credited());
         var regions=new ArrayList<ContactCreditLedger.Region>();
         for(int x=0;x<5;x++)for(int z=0;z<5;z++){
@@ -29,7 +22,7 @@ final class FullSurfaceForceBudgetTest {
             regions.add(new ContactCreditLedger.Region(contactA,contactB));
         }
         var ledger=new ContactCreditLedger();
-        // Verify the same bilateral-target API used by RealFixRuntimeBridge.
+        // Verify the same bilateral-target API used by MomentumRuntimeBridge.
         var grant=ledger.issuePropagatedTargets(pair,decision,ContactCreditLedger.Source.SABLE_POST_EFFECT,
                 regions,(from,x,y,z)->ForcePropagation.Probe.empty(),
                 target->new MaterialProperties(0,32,0,0,false),force,DamageModel.Settings.defaults(),

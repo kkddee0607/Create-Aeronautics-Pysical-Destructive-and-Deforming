@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec ./gradlew test --no-daemon --tests 'com.physicaldestroydeform.stress.*'
+./gradlew test --tests 'com.physicaldestroydeform.stress.*' --no-daemon

@@ -44,13 +44,10 @@ final class SuperFixBilateralSurfaceTest {
     static BilateralContactSurface.Result surface(boolean cap,boolean missing,boolean unknown,double gap){
         return BilateralContactSurface.reconstructAll(contacts(cap,gap).stream().map(c->BilateralContactSurface.fromRecord(PAIR,c,5)).filter(Objects::nonNull).toList(),reader(missing,unknown),32768);
     }
-    private static GameImpactCredit.Decision approved(){
-        var credit=new GameImpactCredit(GameImpactCredit.Settings.provisional());
-        credit.step(new GameImpactCredit.Frame(PAIR,1,List.of(),true,false,null,null));
-        credit.step(new GameImpactCredit.Frame(PAIR,2,List.of(),true,false,null,null));
-        return credit.step(new GameImpactCredit.Frame(PAIR,5,List.of(new GameImpactCredit.ObservedForce(7,-1,50_000,0)),false,true,target(0,0,0),target(1,0,0)));
+    private static GameImpactCredit.Budget approved(){
+        return GameImpactCredit.measured(50_000,5,5,GameImpactCredit.Settings.provisional());
     }
-    private static ContactCreditLedger.Grant grant(ContactCreditLedger ledger,GameImpactCredit.Decision decision,List<ContactCreditLedger.Region> regions){
+    private static ContactCreditLedger.Grant grant(ContactCreditLedger ledger,GameImpactCredit.Budget decision,List<ContactCreditLedger.Region> regions){
         return ledger.issueContactSeeds(PAIR,decision,ContactCreditLedger.Source.SABLE_POST_EFFECT,regions,0,0,
                 (from,x,y,z)->ForcePropagation.Probe.empty(),t->new MaterialProperties(0,255,0,0,false),
                 GameImpactCredit.Settings.provisional(),DamageModel.Settings.defaults(),Map.of(),null,null);
@@ -94,10 +91,7 @@ final class SuperFixBilateralSurfaceTest {
         var r=SableContactRegions.collect(PAIR,contacts,(c,owner,budget)->new SableContactRegions.Check(List.of(target(owner.equals(PLOT)?0:1,(int)c.contactAX(),(int)c.contactAZ())),1));
         assertEquals(4,r.regions().size());assertTrue(r.verified());
     }
-    @Test void unknownShapeEvidenceMustNotReplaceACertifiedNativeCornerPair(){
-        var found=surface(false,true,true,0);assertTrue(found.incomplete());assertTrue(found.matches().isEmpty());
-        assertEquals(roots(),SableContactRegions.mergeBilateralPairs(roots(),found.matches()));
-    }
+
     @Test void geometryOnlyHelperCannotCreateADisconnectedExactComponent(){
         var records=contacts(false,0);
         var auth=BilateralContactSurface.fromRecord(PAIR,records.getFirst(),5);

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.1-newFix'
+version = '0.6.2'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -49,7 +49,7 @@ sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
 
 tasks.named('test', Test).configure {
     useJUnitPlatform()
-    systemProperty 'pdd.rootfix3.mode', 'LEGACY' // historical fixtures; actual-mode fixtures override explicitly
+    // Regression fixtures explicitly exercise the opt-in observation path; production defaults OFF.
     systemProperty 'pdd.logs', 'contact,force,commit,stress,copycat' 
     reports.junitXml.required = true
     afterSuite { descriptor, result ->
@@ -69,7 +69,7 @@ jar {
     manifest {
         attributes([
             'Specification-Title': 'Physical Destruction and Deforming',
-            'Specification-Version': '0.6.1',
+            'Specification-Version': project.version,
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
             'PDD-Revision': project.version
@@ -77,25 +77,27 @@ jar {
     }
 }
 
-
-// Run the active propagation and durable reservation fixtures with diagnostics disabled too.
-tasks.register('newFixQuietTest', Test) {
+// 0.6.2: verify the live calculation independently of the retired approval modes.
+tasks.register('momentumQuietTest', Test) {
     group = 'verification'
+    description = 'Momentum calculation and peak regression with diagnostics disabled'
     dependsOn tasks.named('testClasses')
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     systemProperty 'pdd.logs', 'off'
     filter {
-        includeTestsMatching 'com.physicaldestroydeform.collision.NativeImpactBudgetTest'
-        includeTestsMatching 'com.physicaldestroydeform.collision.DuperFixPropagationTest'
-        includeTestsMatching 'com.physicaldestroydeform.stress.StabilizerStressParcelTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.MomentumImpactSolverTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.MomentumPeakWindowTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.MomentumContactMathTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.GameImpactCreditTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.GameImpactSettingsRegressionTest'
+        includeTestsMatching 'com.physicaldestroydeform.collision.PartialSurfaceMomentumTest'
+        includeTestsMatching 'com.physicaldestroydeform.stress.RootBoundaryStressTest'
     }
 }
-tasks.named('check') { dependsOn tasks.named('newFixQuietTest') }
-
-tasks.register('newFixSourceCheck', Exec) {
+tasks.register('momentumSourceCheck', Exec) {
     group = 'verification'
-    commandLine 'python3', 'scripts/check-newfix-contract.py'
+    commandLine 'python3', 'scripts/check-momentum-contract.py'
 }
-tasks.named('check') { dependsOn tasks.named('newFixSourceCheck') }
+tasks.named('check') { dependsOn tasks.named('momentumQuietTest'), tasks.named('momentumSourceCheck') }

@@ -205,11 +205,12 @@ public final class StressRuntime {
                 journal.size(),policy.maxDepth(),policy.maxNodes(),workCap,policy.minQ(),policy.ttlTicks(),journal.activeCount(),journal.archivedCount(),journal.activeBytes()); }
     }
     static Policy configuredPolicy(){
-        Policy d=Policy.defaults().withRootResponse(true).withParcelMerge(true);
+        Policy d=Policy.defaults().withRootResponse(true).withParcelMerge(true).withRootBoundary(true);
         try{return new Policy(Integer.getInteger("pdd.stressDepth",d.maxDepth()),
                 Integer.getInteger("pdd.stressMaxNodes",d.maxNodes()),
                 Math.min(MAX_WORK,Integer.getInteger("pdd.stressMaxNodesPerTick",d.maxNodesPerTick())),
-                Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks(),d.rootResponse(),d.parcelMerge());}
+                Double.parseDouble(System.getProperty("pdd.stressMinQ",Double.toString(d.minQ()))),d.ttlTicks(),d.rootResponse(),
+                d.parcelMerge(),d.rootBoundary());}
         catch(RuntimeException invalid){return d;}
     }
     private void add(Entry entry,boolean restored){
@@ -553,7 +554,7 @@ public final class StressRuntime {
                 // Before the last root, no derived plan can exist. Persist its
                 // frozen observations, but do not repeatedly CAS the entire
                 // growing graph. Validate once at the root publication barrier.
-                if(!job.session.rootsExpanded()){
+                if(!job.session.rootsExpanded()||r.policy().rootBoundary()&&!job.session.finished()){
                     if(!job.repairing)journal.snapshot(job.id,job.snapshot);
                     return;
                 }

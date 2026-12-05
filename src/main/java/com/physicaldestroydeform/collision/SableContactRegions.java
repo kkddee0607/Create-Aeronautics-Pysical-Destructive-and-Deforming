@@ -156,59 +156,6 @@ public final class SableContactRegions {
         private java.util.function.Function<Result,Result> model;
         private Result exact,expanded;
         private OwnerResolver.NativeAuditBatch auditBatch;
-        private int extraA,extraB;
-        boolean extraReads(){return extraA!=0||extraB!=0;}
-        boolean revalidateSpatial(DcrtSpatialFootprint.Surface surface,int budget){
-            if(surface==null||!surface.valid()||auditBatch==null)return false;
-            for(boolean a:new boolean[]{true,false})for(var face:a?surface.a():surface.b()){
-                if(!auditBatch.cached(face.target().ownerKey(),face.cell())){
-                    if((a?direct.checksA()+extraA:direct.checksB()+extraB)>=budget)return false;
-                    if(a)extraA++;else extraB++;
-                }
-                if(!face.stillPresent(auditBatch))return false;
-            }
-            return true;
-        }
-        private record SpatialCell(String owner,BlockPos pos,int axis,int sign) {}
-        private final Map<SpatialCell,List<DcrtSpatialFootprint.Face>> spatialCache=new HashMap<>();
-        private List<DcrtSpatialFootprint.Face> spatialFaces(DcrtSpatialFootprint.Face from,BlockPos pos,boolean a,int budget){
-            var key=new SpatialCell(from.target().ownerKey(),pos,from.axis(),from.sign());
-            if(spatialCache.containsKey(key))return spatialCache.get(key);
-            if(!auditBatch.cached(key.owner(),pos)){
-                if((a?direct.checksA()+extraA:direct.checksB()+extraB)>=budget)return null;
-                if(a)extraA++;else extraB++;
-            }
-            var checked=auditBatch.inspectCell(key.owner(),pos).result();
-            if(!checked.verified()){
-                if(!OwnerResolver.knownNoShape(checked))return null;
-                spatialCache.put(key,List.of());return List.of();
-            }
-            var boxes=auditBatch.boxes(key.owner(),pos);
-            if(boxes.isEmpty()||boxes.size()>DcrtSpatialFootprint.LIMIT)return null;
-            var k=checked.key();var target=new GameImpactCredit.Target(key.owner(),k.x()+","+k.y()+","+k.z(),k.fingerprint());
-            var out=new ArrayList<DcrtSpatialFootprint.Face>(boxes.size());
-            for(var box:boxes){var face=DcrtSpatialFootprint.Face.of(target,pos,box,key.axis(),key.sign());if(!face.bounded())return null;out.add(face);}
-            var result=List.copyOf(out);spatialCache.put(key,result);return result;
-        }
-        boolean disconnected(DcrtSpatialFootprint.Surface a,DcrtSpatialFootprint.Surface b,int budget,DcrtSpatialFootprint.Work work){
-            if(a==null||b==null||!a.valid()||!b.valid())return false;
-            // A path in the paired contact-domain graph requires continuity on
-            // BOTH owners. A certified disconnected side is enough to refute it.
-            // Unknown on either side is never itself a disconnection proof.
-            boolean separatedA=DcrtSpatialFootprint.disconnected(a.a(),b.a(),(from,pos)->spatialFaces(from,pos,true,budget),work);
-            if(separatedA&&!a.pairs().isEmpty()&&!b.pairs().isEmpty())return true;
-            boolean separatedB=DcrtSpatialFootprint.disconnected(a.b(),b.b(),(from,pos)->spatialFaces(from,pos,false,budget),work);
-            return a.pairs().isEmpty()||b.pairs().isEmpty()?separatedA&&separatedB:separatedB;
-        }
-        OwnerResolver.NativeAuditBatch auditBatch(){return auditBatch;}
-        Prepared restrict(MinecraftServer server,GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> records,TargetDirections directions,int budget){
-            if(auditBatch==null)throw new IllegalStateException("no same-capture shape cache");
-            return restrict(server,pair,records,directions,budget,Map.of());
-        }
-        Prepared restrict(MinecraftServer server,GameImpactCredit.Pair pair,List<NativeCollisionTelemetry.Contact> records,TargetDirections directions,int budget,Map<NativeCollisionTelemetry.Contact,Long> coverage){
-            if(auditBatch==null)throw new IllegalStateException("no same-capture shape cache");
-            return prepare(server,pair.dimension(),pair,records,directions,budget,auditBatch,direct.checksA()+extraA,direct.checksB()+extraB,coverage);
-        }
         Prepared(Result direct,Supplier<Result> expansion){this(direct,expansion,r->r);}
         Prepared(Result direct,Supplier<Result> expansion,java.util.function.Function<Result,Result> model){this.direct=direct;this.expansion=expansion;this.model=model;}
         Result exact(){
@@ -354,15 +301,6 @@ public final class SableContactRegions {
                     // Helpers must share a proved region and legacy source cohort.
                     // Never use them in the fallback that establishes authorization.
                     var helpers=new ArrayList<BilateralContactSurface.Helper>();
-                    if(collected.verified()&&!coverage.isEmpty())for(var entry:coverage.entrySet()){
-                        var c=entry.getKey();if(visitedRecords.contains(c))continue;
-                        var key=DcrtContactBatch.CoverageKey.of(c);if(key==null)continue;
-                        var frames=BilateralContactSurface.exactFrames(pair,c,c.serverTick(),directions.diagnosticPreFrames(),surfaceReader);
-                        if(frames.isEmpty())continue;
-                        var linked=authorizationFrames.entrySet().stream().filter(e->Objects.equals(coverage.get(e.getKey()),entry.getValue())
-                                &&key.equals(DcrtContactBatch.CoverageKey.of(e.getKey()))).flatMap(e->e.getValue().stream()).toList();
-                        if(!linked.isEmpty())for(var frame:frames)helpers.add(new BilateralContactSurface.Helper(frame,linked));
-                    }
                     if(RogTrace.evidenceSlot(Stage.R04,"EXACT_HELPER_SUMMARY"))RogTrace.detail(Stage.R04,"EXACT_HELPER_SUMMARY","authorizedFrames={} candidateHelpers={} policy=SAME_FRAME_COHORT_CLOSED_COMPONENT",validFrames.size(),helpers.size());
                     // All native anchors sharing an exact effect pose/face
                     // contribute to ONE traversal. Never rescan the same
