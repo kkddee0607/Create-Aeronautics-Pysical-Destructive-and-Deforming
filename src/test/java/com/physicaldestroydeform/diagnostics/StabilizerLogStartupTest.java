@@ -19,10 +19,12 @@ class StabilizerLogStartupTest {
         assertTrue(none.contains("raw=<unset>"));assertTrue(none.contains("source=LEGACY_FLAGS_OR_DEFAULT_OFF"));
         assertTrue(LogSelection.startupReport("off,all",k->false,EnumSet.noneOf(LogSelection.Channel.class)).contains("off=true unknownTokens=[]"));
     }
-    @Test void realModeFallbackDoesNotOverrideExplicitOff(){
-        var active=LogSelection.configured(null,k->false,true);
-        assertTrue(active.contains(LogSelection.Channel.FORCE));assertTrue(active.contains(LogSelection.Channel.STRESS));
-        assertTrue(LogSelection.configured("OFF",k->false,true).isEmpty());
-        assertTrue(LogSelection.configured(null,k->false,false).isEmpty());
+    @Test void defaultOffAndExplicitSelectionOverrideLegacyFlags(){
+        assertTrue(LogSelection.configured(null,k->false).isEmpty());
+        assertEquals(EnumSet.of(LogSelection.Channel.FORCE,LogSelection.Channel.STRESS),
+                LogSelection.configured("force,stress",k->false));
+        assertTrue(LogSelection.configured("OFF",k->true).isEmpty());
+        assertEquals(EnumSet.of(LogSelection.Channel.FORCE,LogSelection.Channel.STRESS),
+                LogSelection.configured(null,k->k.equals("pdd.f.trace.enabled")||k.equals("pdd.stress.trace")));
     }
 }
