@@ -253,7 +253,10 @@ public final class ContactGeometryProof {
     private static double cross(double[] o,double[] a,double[] b){return (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);}
     /** Convex polygon intersection area (Sutherland-Hodgman clipping). */
     static double overlapArea(List<double[]> subject,List<double[]> clip){
-        if(subject.size()<3||clip.size()<3)return 0;
+        return Math.abs(area(intersection(subject,clip)));
+    }
+    static List<double[]> intersection(List<double[]> subject,List<double[]> clip){
+        if(subject.size()<3||clip.size()<3)return List.of();
         List<double[]> out=new ArrayList<>(subject);
         for(int i=0;i<clip.size()&&!out.isEmpty();i++){
             double[] c1=clip.get(i),c2=clip.get((i+1)%clip.size());
@@ -265,7 +268,25 @@ public final class ContactGeometryProof {
                 if(pin!=qin)out.add(intersect(p,q,c1,c2));
             }
         }
-        return Math.abs(area(out));
+        return out;
+    }
+    record Surface(Vec center,double area){}
+    static Surface surface(OrientedBox a,OrientedBox b,Vec n,double tolerance){
+        var left=enumerateContactFaces("a",n,List.of(a),1-1e-8);
+        var right=enumerateContactFaces("b",n.times(-1),List.of(b),1-1e-8);
+        if(left.isEmpty()||right.isEmpty())return null;
+        Face x=left.getFirst(),y=right.getFirst();
+        if(Math.abs(x.center().minus(y.center()).dot(n))>tolerance)return null;
+        Vec u=perpendicular(n),v=n.cross(u).unit(),origin=x.center().plus(y.center()).times(.5);
+        var points=intersection(planar(x.corners().stream().map(q->q.minus(origin)).toList(),u,v),
+                                planar(y.corners().stream().map(q->q.minus(origin)).toList(),u,v));
+        double sum=0,cx=0,cy=0;
+        for(int i=0;i<points.size();i++){
+            double[] l=points.get(i),r=points.get((i+1)%points.size());
+            double k=l[0]*r[1]-l[1]*r[0];sum+=k;cx+=(l[0]+r[0])*k;cy+=(l[1]+r[1])*k;
+        }
+        if(Math.abs(sum)<=AXIS_EPS)return null;
+        return new Surface(origin.plus(u.times(cx/(3*sum))).plus(v.times(cy/(3*sum))),Math.abs(sum)*.5);
     }
     private static double[] intersect(double[] p,double[] q,double[] a,double[] b){
         double a1=b[1]-a[1],b1=a[0]-b[0],c1=a1*a[0]+b1*a[1];
@@ -277,5 +298,21 @@ public final class ContactGeometryProof {
     private static double area(List<double[]> poly){
         double s=0;for(int i=0;i<poly.size();i++){var p=poly.get(i);var q=poly.get((i+1)%poly.size());s+=p[0]*q[1]-q[0]*p[1];}
         return s*0.5;
+    }
+    // Fixed orientation: intersect the time intervals of all SAT axes.
+    static double entry(ContactGeometryProof.OrientedBox a,ContactGeometryProof.OrientedBox b,Vec relative){
+        var axes=new ArrayList<Vec>(a.axes());axes.addAll(b.axes());
+        for(Vec x:a.axes())for(Vec y:b.axes()){
+            Vec n=x.cross(y);if(n.squareLength()>1e-18)axes.add(n.unit());
+        }
+        double start=0,end=1;
+        for(Vec n:axes){
+            double[] x=a.project(n),y=b.project(n);
+            double v=n.dot(relative),lo=y[0]-x[1],hi=y[1]-x[0];
+            if(v==0){if(lo>0||hi<0)return Double.NaN;continue;}
+            start=Math.max(start,Math.min(lo/v,hi/v));end=Math.min(end,Math.max(lo/v,hi/v));
+            if(start>end)return Double.NaN;
+        }
+        return start;
     }
 }

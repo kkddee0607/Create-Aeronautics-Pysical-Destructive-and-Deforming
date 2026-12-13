@@ -56,7 +56,7 @@ public final class StressReservationJournal {
     public static final class CapacityException extends IOException {
         CapacityException(String reason){super(reason);}
     }
-    public enum Phase { RESERVED, SEALED, CLOSED }
+    public enum Phase { RESERVED, SEALED, CLOSED, CAPTURING }
     public record Reservation(String creditId,long materialGeneration,long createdGameTick,
                               Policy policy,DamageModel.Settings settings,List<Seed> seeds,List<WorldCommitCore.Intent> origins) {
         public Reservation(String creditId,long materialGeneration,long createdGameTick,Policy policy,DamageModel.Settings settings,List<Seed> seeds){
@@ -95,7 +95,7 @@ public final class StressReservationJournal {
     }
     public record Entry(Reservation reservation,Phase phase,List<PlannedNode> plans,Ledger ledger,String reason,Map<Cell,Probe> snapshot) {
         public Entry(Reservation reservation,Phase phase,List<PlannedNode> plans,Ledger ledger,String reason){this(reservation,phase,plans,ledger,reason,Map.of());}
-        public boolean holdsOrigins(){return phase==Phase.RESERVED||"ROOTS_PENDING".equals(reason);}
+        public boolean holdsOrigins(){return phase==Phase.RESERVED||phase==Phase.CAPTURING;}
         public boolean clockRolledBack(){return CLOCK_ROLLBACK_UNUSED.equals(reason);}
         public Entry {
             Objects.requireNonNull(reservation);Objects.requireNonNull(phase);text(reason);plans=List.copyOf(plans);snapshot=Map.copyOf(snapshot);
@@ -226,9 +226,10 @@ public final class StressReservationJournal {
         String reason=session.rootsExpanded()?"PARTIAL_OR_FINAL_PLANS_DURABLE":"ROOTS_PENDING";
         // All fields serialized in this transition must match before eliding
         // a write. A changed graph, accounting, output or phase still fsyncs.
-        if(old.phase==Phase.SEALED&&old.plans.equals(plans)&&old.ledger.equals(ledger)
+        Phase next=session.rootsExpanded()?Phase.SEALED:Phase.CAPTURING;
+        if(old.phase==next&&old.plans.equals(plans)&&old.ledger.equals(ledger)
                 &&old.reason.equals(reason)&&old.snapshot.equals(snapshot))return;
-        persist(new Entry(r,Phase.SEALED,plans,ledger,reason,snapshot));
+        persist(new Entry(r,next,plans,ledger,reason,snapshot));
     }
     /** A changed graph cannot spend its residual on replacement blocks. Retain that Q under
      * the original deadline while allowing the original direct intents to perform their own CAS. */
@@ -430,7 +431,7 @@ public final class StressReservationJournal {
                 out.writeDouble(origin.sealedQ());out.writeLong(origin.eventTick());out.writeBoolean(origin.fFirstPreDamped());
                 com.physicaldestroydeform.deform.MovePlan.Evidence.write(out,origin.deformationEvidence());
             }
-            out.writeByte(e.phase.ordinal());out.writeUTF(e.reason);out.writeInt(e.plans.size());
+            out.writeByte(e.phase==Phase.CAPTURING?Phase.SEALED.ordinal():e.phase.ordinal());out.writeUTF(e.reason);out.writeInt(e.plans.size());
             for(var n:e.plans){writeNode(out,n.node());out.writeInt(n.depth());out.writeDouble(n.incomingQ());}
             if(e.ledger!=null){var l=e.ledger;out.writeDouble(l.reservedQ());out.writeDouble(l.absorbedQ());out.writeDouble(l.directQ());out.writeDouble(l.plasticUnusedQ());out.writeDouble(l.unusedQ());out.writeInt(l.uniqueNodes());out.writeDouble(l.pendingQ());out.writeBoolean(l.finished());
                 out.writeInt(l.reasons().size());for(var reason:Unused.values())if(l.reasons().containsKey(reason)){out.writeByte(reason.ordinal());out.writeDouble(l.reasons().get(reason));}}
@@ -526,7 +527,10 @@ public final class StressReservationJournal {
                     Probe probe=new Probe(State.values()[state],state==State.SOLID.ordinal()?readNode(in,version):null);
                     if(probe.node()!=null&&!probe.node().cell().equals(cell)||snapshot.put(cell,probe)!=null)throw new IOException("snapshot cell");
                 }}
-                if(in.available()!=0)throw new IOException("trailing stress payload");return new Entry(reservation,Phase.values()[phase],plans,ledger,reason,snapshot);
+                if(in.available()!=0)throw new IOException("trailing stress payload");Phase decoded=Phase.values()[phase];
+                // v1-v7 persisted the root barrier as a discriminator in the reason field.
+                if(decoded==Phase.SEALED&&"ROOTS_PENDING".equals(reason))decoded=Phase.CAPTURING;
+                return new Entry(reservation,decoded,plans,ledger,reason,snapshot);
             }
         }catch(IllegalArgumentException|IllegalStateException invalid){throw new IOException("invalid stress payload",invalid);}
     }

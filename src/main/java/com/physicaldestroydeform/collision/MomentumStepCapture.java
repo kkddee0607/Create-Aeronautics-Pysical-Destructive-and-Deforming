@@ -23,22 +23,24 @@ public final class MomentumStepCapture {
         public boolean sameBody(Body other){return other!=null&&uuid.equals(other.uuid)&&runtimeId==other.runtimeId
                 &&pose.scale().equals(other.pose.scale())&&pose.rotationPoint().equals(other.pose.rotationPoint())&&state.mass()==other.state.mass()&&localCenter.equals(other.localCenter)&&localInertia.equals(other.localInertia);}
     }
-    public record Frame(ContactBatchStamp stamp,long step,double dt,Map<Integer,Body> bodies,boolean complete,long shapeRevision) {
-        public Frame {bodies=Map.copyOf(bodies);}
+    public record Frame(ContactBatchStamp stamp,long step,double dt,Map<Integer,Body> bodies,boolean complete,long shapeRevision,Vec gravity,Map<UUID,ImpulseObserver.Change> prior) {
+        public Frame {bodies=Map.copyOf(bodies);prior=Map.copyOf(prior);}
     }
-    public record Interval(Frame pre,Frame post) {}
+    public record Interval(Frame pre,Frame post,Map<UUID,ImpulseObserver.Change> external) {}
     private static final int MAX_BODIES=4096, MAX_INTERVALS=512;
     private static final Vec ZERO=new Vec(0,0,0);
     private static final ArrayBlockingQueue<Interval> QUEUE=new ArrayBlockingQueue<>(MAX_INTERVALS);
     private static final AtomicLong SEQUENCE=new AtomicLong(),DROPPED=new AtomicLong(),ERRORS=new AtomicLong();
     private static Vec copy(Vector3dc v){return new Vec(v.x(),v.y(),v.z());}
     public static Frame before(SubLevelPhysicsSystem system,PhysicsPipeline pipeline,double dt){
-        return capture(system,pipeline,SEQUENCE.incrementAndGet(),dt);
+        var frame=capture(system,pipeline,SEQUENCE.incrementAndGet(),dt);
+        ImpulseObserver.begin(pipeline);return frame;
     }
     public static void after(SubLevelPhysicsSystem system,PhysicsPipeline pipeline,Frame pre){
+        var external=ImpulseObserver.end();
         if(pre==null){DROPPED.incrementAndGet();return;}
         Frame post=capture(system,pipeline,pre.step(),pre.dt());
-        if(post==null||!QUEUE.offer(new Interval(pre,post)))DROPPED.incrementAndGet();
+        if(post==null||!QUEUE.offer(new Interval(pre,post,external)))DROPPED.incrementAndGet();
     }
     private static Frame capture(SubLevelPhysicsSystem system,PhysicsPipeline pipeline,long step,double dt){
         try {
@@ -67,12 +69,12 @@ public final class MomentumStepCapture {
                     if(body.runtimeId()<0||bodies.putIfAbsent(body.runtimeId(),body)!=null)complete=false;
                 }catch(RuntimeException|LinkageError invalid){complete=false;ERRORS.incrementAndGet();}
             }
-            return new Frame(stamp,step,dt,bodies,complete,ShapeRevision.current());
+            return new Frame(stamp,step,dt,bodies,complete,ShapeRevision.current(),copy(dev.ryanhcode.sable.physics.config.dimension_physics.DimensionPhysicsData.getGravity(level)),ImpulseObserver.before(pipeline));
         }catch(RuntimeException|LinkageError failure){ERRORS.incrementAndGet();return null;}
     }
     public static List<Interval> drain(){var result=new ArrayList<Interval>();QUEUE.drainTo(result);return List.copyOf(result);}
     public static long dropped(){return DROPPED.get();}
     public static long errors(){return ERRORS.get();}
     public static String summary(){return "steps="+SEQUENCE.get()+" dropped="+DROPPED.get()+" errors="+ERRORS.get();}
-    public static void clear(){QUEUE.clear();SEQUENCE.set(0);DROPPED.set(0);ERRORS.set(0);}
+    public static void clear(){ImpulseObserver.reset();QUEUE.clear();SEQUENCE.set(0);DROPPED.set(0);ERRORS.set(0);}
 }

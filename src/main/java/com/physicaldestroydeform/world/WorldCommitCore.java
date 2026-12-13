@@ -85,6 +85,13 @@ public final class WorldCommitCore {
     }
     private final WorldJournal journal;
     private final DamageModel.Settings damageSettings;
+    private java.util.function.Predicate<SparseStateKey> beforeBreak=k->true;
+    public void setBeforeBreak(java.util.function.Predicate<SparseStateKey> hook){beforeBreak=Objects.requireNonNull(hook);}
+    private double directAppliedQ,stressAppliedQ,plasticPlannedQ;
+    private long appliedCount;
+    public synchronized String appliedTotals(){
+        return "applied="+appliedCount+" directAppliedQ="+directAppliedQ+" stressAppliedQ="+stressAppliedQ+" plasticPlannedQ="+plasticPlannedQ;
+    }
     private final Deque<Intent> queue=new ArrayDeque<>();
     private final HashSet<String> queuedIds=new HashSet<>();
     private final int breakCapPerTick;
@@ -368,6 +375,11 @@ public final class WorldCommitCore {
                     intent.deformationEvidence()==null?0:intent.deformationEvidence().sourceF(),
                     plan.plasticQ(),intent.deformationEvidence()==null?null:intent.deformationEvidence().direction()):null;
             Decision result=apply(world,intent,observation,plan,tick);
+            if(result.result()==Outcome.APPLIED_DAMAGE||result.result()==Outcome.APPLIED_BREAK){
+                appliedCount++;
+                if(intent.applyId().startsWith("STRESS:"))stressAppliedQ+=plan.directQ();else directAppliedQ+=plan.directQ();
+                plasticPlannedQ+=plan.plasticQ();
+            }
             traceDecision(intent,result,"APPLY");
             if(result.result()==Outcome.DEFERRED && result.reason().startsWith("AFTER_EVENTS_PLOT_GATE_")) {
                 // A protection callback may itself change Sable's HeatMap.
@@ -547,6 +559,8 @@ public final class WorldCommitCore {
         if(changedLifecycle!=null)
             return new Decision(Outcome.DEFERRED,"AFTER_EVENTS_PLOT_GATE_"+changedLifecycle,
                     journal.receipt(intent.applyId()));
+        if(!beforeBreak.test(intent.key()))
+            return new Decision(Outcome.DEFERRED,"AFTER_EVENTS_PLOT_GATE_ORIGIN_CAPTURE",journal.receipt(intent.applyId()));
         Decision prepared=finish(intent,WorldReceiptJournal.Status.PREPARED,Outcome.DEFERRED,"PREPARED_DURABLE",null,tick);
         if(prepared.result()!=Outcome.DEFERRED || ioFault)return prepared;
         try {

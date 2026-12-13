@@ -13,7 +13,7 @@ public final class MomentumContactMath {
     public record Witness(Vec a,Vec b,Vec inwardA,Vec inwardB) {
         public Witness {if(a==null||b==null||!a.finite()||!b.finite())throw new IllegalArgumentException("invalid points");inwardA=inwardA.unit();inwardB=inwardB.unit();}
     }
-    public record Located(Vec point,Vec normalBtoA,double distance) {}
+    public record Located(Vec point,Vec normalBtoA,double distance,double fraction) {}
     /** The minimum distance of the linearly swept witness difference. A geometric approximation,
      * not the original solver manifold, and not a historical separation/approach gate. */
     public static Located locate(Witness pre,Witness post) {
@@ -28,7 +28,7 @@ public final class MomentumContactMath {
         // invalid vector is unavailable, not a fabricated normal from a force value.
         if(na.squareLength()<1e-18||nb.squareLength()<1e-18)return null;
         na=na.unit();nb=nb.unit();if(na.dot(nb)>=0)return null;
-        return new Located(a.plus(b).times(.5),na.minus(nb).unit(),distance);
+        return new Located(a.plus(b).times(.5),na.minus(nb).unit(),distance,t);
     }
     public static double measuredForce(double j,double inverseNormalMass,double dt,double cap) {
         if(!Double.isFinite(j)||j<0||!Double.isFinite(inverseNormalMass)||inverseNormalMass<=0

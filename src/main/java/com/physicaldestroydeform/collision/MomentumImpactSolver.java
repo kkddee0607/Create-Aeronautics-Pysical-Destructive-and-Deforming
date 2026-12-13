@@ -56,10 +56,12 @@ public final class MomentumImpactSolver {
         Vec angular(){return finite(post.angularMomentum().minus(pre.angularMomentum()).minus(excludedAngular));}
     }
     /** b=null denotes static World. Normal points from B toward A. Canonical id is assigned by the caller. */
-    public record Patch(String id,String a,String b,Vec pointWorld,Vec normalBtoA) {
+    public record Patch(String id,String a,String b,Vec pointWorld,Vec normalBtoA,double fraction) {
+        public Patch(String id,String a,String b,Vec point,Vec normal){this(id,a,b,point,normal,.5);}
+        Vec arm(Motion m){return pointWorld.minus(m.pre().centerWorld().times(1-fraction).plus(m.post().centerWorld().times(fraction)));}
         public Patch {
             require(id!=null&&!id.isBlank()&&a!=null&&!a.isBlank()&&!a.equals(b),"invalid patch identity");
-            finite(pointWorld);normalBtoA=finite(normalBtoA).unit();
+            require(fraction>=0&&fraction<=1,"contact fraction");finite(pointWorld);normalBtoA=finite(normalBtoA).unit();
         }
     }
     /** Numerical tolerances and budgets, not physical damage thresholds. */
@@ -71,8 +73,11 @@ public final class MomentumImpactSolver {
         }
     }
     public record Estimate(Map<String,Double> normalImpulses,double residualNorm,boolean converged,
-                           boolean fullColumnRank,boolean matchesMotion) {
-        public Estimate { normalImpulses=Collections.unmodifiableMap(new LinkedHashMap<>(normalImpulses)); }
+                           boolean fullColumnRank,boolean matchesMotion,Map<String,Double> alternative) {
+        public Estimate(Map<String,Double> j,double r,boolean converged,boolean rank,boolean matches){
+            this(j,r,converged,rank,matches,Map.of());
+        }
+        public Estimate { alternative=Map.copyOf(alternative);normalImpulses=Collections.unmodifiableMap(new LinkedHashMap<>(normalImpulses)); }
         /** Diagnostic force estimate, never a Credit authority. */
         public double force(String patch,double seconds) {
             require(positive(seconds),"invalid solver duration");
@@ -113,13 +118,16 @@ public final class MomentumImpactSolver {
             Motion a=bodies.get(p.a()),other=p.b()==null?null:bodies.get(p.b());
             require(a!=null&&(p.b()==null||other!=null),"missing dynamic owner");
             Vec n=p.normalBtoA();
-            // Use the interval contact point relative to the PRE COM as the fixed-arm approximation.
+            // Interpolate world COM at the witness closest approach.
             // Large pose/arm changes require more detailed solver data; no claim of exact attribution.
-            double[] va=vector(n,p.pointWorld().minus(a.pre().centerWorld()).cross(n),opt.torqueLength());
-            double[] vb=other==null?new double[6]:vector(n.times(-1),p.pointWorld().minus(other.pre().centerWorld()).cross(n.times(-1)),opt.torqueLength());
+            double[] va=vector(n,p.arm(a).cross(n),opt.torqueLength());
+            double[] vb=other==null?new double[6]:vector(n.times(-1),p.arm(other).cross(n.times(-1)),opt.torqueLength());
             double sq=square(va)+square(vb);require(positive(sq),"invalid column scale");
             cols.add(new Column(p.id(),offsets.get(p.a()),other==null?-1:offsets.get(p.b()),va,vb,sq));
         }
+        return fit(cols,b,opt,false,fullRank(cols,b.length));
+    }
+    private static Estimate fit(List<Column> cols,double[] b,Options opt,boolean reverse,boolean rank){
         // Deterministic cyclic coordinate descent on ||A J-b||^2 with J>=0.
         // A rank-deficient problem can have multiple solutions; report the ambiguity.
         // No physical bound is invented from the residual, and no separate source issues credit.
@@ -127,7 +135,8 @@ public final class MomentumImpactSolver {
         double bNorm=norm(b);require(Double.isFinite(bNorm),"momentum overflow");
         double scale=Math.max(1,bNorm);boolean converged=cols.isEmpty();
         for(int sweep=0;sweep<opt.maxSweeps()&&!converged;sweep++){
-            for(int k=0;k<cols.size();k++){
+            for(int index=0;index<cols.size();index++){
+                int k=reverse?cols.size()-1-index:index;
                 Column c=cols.get(k);double next=Math.max(0,j[k]+c.dot(r)/c.square());
                 require(Double.isFinite(next),"nonfinite NNLS estimate");
                 double change=next-j[k];if(change!=0){c.add(r,-change);j[k]=next;}
@@ -144,8 +153,25 @@ public final class MomentumImpactSolver {
         // Reconstruct the residual from scratch to avoid incremental roundoff drift.
         r=b.clone();var out=new LinkedHashMap<String,Double>();
         for(int k=0;k<cols.size();k++){cols.get(k).add(r,-j[k]);out.put(cols.get(k).id(),j[k]);}
+        // Identical columns determine a sum only. Equal-area minimum-norm split
+        // preserves both the resultant momentum and the already computed residual.
+        for(int k=0;k<cols.size();k++){
+            Column c=cols.get(k);var same=new ArrayList<String>();double total=0;
+            for(Column other:cols)if(c.a()==other.a()&&c.b()==other.b()
+                    &&java.util.Arrays.equals(c.va(),other.va())&&java.util.Arrays.equals(c.vb(),other.vb())){
+                same.add(other.id());total+=out.get(other.id());
+            }
+            if(same.size()>1&&same.getFirst().equals(c.id()))for(String id:same)out.put(id,total/same.size());
+        }
         double residual=norm(r);require(Double.isFinite(residual),"nonfinite momentum residual");
-        return new Estimate(out,residual,converged,fullRank(cols,b.length),
+        if(!rank&&!reverse&&converged){
+            // Compare two feasible fits, not a claim of exact min/max bounds.
+            var alternative=fit(cols,b,opt,true,false);
+            if(alternative.converged()&&Math.abs(alternative.residualNorm()-residual)<=opt.convergenceTolerance()*scale){
+                return new Estimate(out,residual,true,false,residual<=opt.residualTolerance()*scale,alternative.normalImpulses());
+            }
+        }
+        return new Estimate(out,residual,converged,rank,
                 converged&&residual<=opt.residualTolerance()*scale);
     }
 

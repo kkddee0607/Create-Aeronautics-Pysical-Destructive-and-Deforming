@@ -38,7 +38,11 @@ public abstract class SableStepSnapshotMixin {
         MomentumStepCapture.Frame before=null;
         try {before=MomentumStepCapture.before(system,pipeline,dt);}
         catch(RuntimeException|LinkageError ignored) { /* read-only observer */ }
-        original.call(pipeline,dt);
+        try{original.call(pipeline,dt);}
+        catch(RuntimeException|Error failure){
+            com.physicaldestroydeform.collision.ImpulseObserver.end();
+            throw failure;
+        }
         try {MomentumStepCapture.after(system,pipeline,before);}
         catch(RuntimeException|LinkageError ignored) { /* preserve original return */ }
     }

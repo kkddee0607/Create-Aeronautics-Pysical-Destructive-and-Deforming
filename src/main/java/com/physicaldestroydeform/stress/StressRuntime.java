@@ -87,7 +87,7 @@ public final class StressRuntime {
                 }
                 cells.clear();
                 if(entry.phase()!=Phase.RESERVED){
-                    if(!"ROOTS_PENDING".equals(entry.reason()))
+                    if(!entry.holdsOrigins())
                         for(var seed:entry.reservation().seeds())cells.add(seed.node().cell());
                     for(var plan:entry.plans())cells.add(plan.node().cell());
                 }
@@ -140,6 +140,7 @@ public final class StressRuntime {
     private final MinecraftServer server;
     private final Logger log;
     private final StressReservationJournal journal;
+    private final CommitOutbox outbox;
     private final WorldCommitService world;
     private final PlotCommitService plot;
     private final Policy policy;
@@ -164,6 +165,7 @@ public final class StressRuntime {
         this.server=Objects.requireNonNull(server);this.world=world;this.plot=plot;this.log=Objects.requireNonNull(log);
         policy=configuredPolicy();workCap=policy.maxNodesPerTick();
         Path path=server.getWorldPath(LevelResource.ROOT).resolve("data/pdd-stress-0.6.0");
+        outbox=new CommitOutbox(path.resolve("commit-outbox"));
         journal=new StressReservationJournal(path,LogSelection.enabled(LogSelection.Channel.STRESS));
         long startupGameTick=server.overworld().getGameTime();
         Set<String> activeOutputs=new HashSet<>();
@@ -223,24 +225,15 @@ public final class StressRuntime {
                 for(var seed:job.reservation.seeds())watch(job,seed.node().cell());
         }
     }
-    /** Called once per projected owner-side Grant, BEFORE any original direct intent is queued. */
-    public boolean reserve(List<WorldCommitCore.Intent> origins,MaterialRegistry.Snapshot materials,DamageModel.Settings settings)throws IOException {
-        requireThread();if(origins.isEmpty())return true;
-        if(faulted||journal.faulted())throw new IOException("stress runtime faulted");
+    public enum Admission { ACCEPTED, DUPLICATE, DEFERRED, STALE_TARGET, IO_FAILURE, UNRESOLVED }
+    public record Projection(Reservation reservation,Admission status,double unresolvedQ){
+        public double amount(){return reservation==null?0:reservation.origins().stream().mapToDouble(WorldCommitCore.Intent::sealedQ).sum();}
+    }
+    public Projection prepare(List<WorldCommitCore.Intent> origins,MaterialRegistry.Snapshot materials,DamageModel.Settings settings,double missing) {
+        requireThread();
+        if(origins.isEmpty())return new Projection(null,missing>0?Admission.STALE_TARGET:Admission.ACCEPTED,missing);
         var ordered=new ArrayList<>(origins);ordered.sort(Comparator.comparing(WorldCommitCore.Intent::applyId));
         String id=originId(ordered);
-        Entry prior=journal.get(id);
-        if(prior!=null){
-            if(!prior.reservation().origins().equals(ordered)
-                    ||prior.reservation().materialGeneration()!=materials.generation()
-                    ||!prior.reservation().settings().equals(settings))
-                throw new IOException("stress source ID reused with changed payload");
-            if(RogTrace.sample(Stage.R11,"EXISTING_RESERVATION"))RogTrace.detail(Stage.R11,"EXISTING_RESERVATION","job={} phase={} rollback={} roots={}",id,prior.phase(),prior.clockRolledBack(),ordered.size());
-            return !prior.clockRolledBack();
-        }
-        // A changed projection of the same Grant cannot reserve one of its origins again.
-        for(var origin:ordered){String owner=journal.sourceOwner(origin.applyId());
-            if(owner!=null&&!owner.equals(id))throw new IOException("stress source origin already belongs to another reservation");}
         List<Seed> seeds=new ArrayList<>();
         for(var origin:ordered){
             var plan=DamageModel.plan(origin.sealedQ(),origin.material(),new BlockDamageState(),settings);
@@ -253,22 +246,59 @@ public final class StressRuntime {
         long gameTick=server.overworld().getGameTime();
         long age=Math.max(0,(long)server.getTickCount()-ordered.getFirst().eventTick());
         var reservation=new Reservation(id,materials.generation(),Math.max(0,gameTick-age),policy,settings,seeds,ordered);
-        if(journal.isArchived(id)){
-            if(!journal.matchesArchivedRetry(reservation))throw new IOException("archived stress source reused with changed payload");
-            return false; // never resubmit a completed direct intent
+        return new Projection(reservation,Admission.DEFERRED,missing);
+    }
+    public void submitPair(String credit,Projection worldPlan,Projection plotPlan,double unregisteredQ){
+        requireThread();
+        var sides=new ArrayList<Reservation>();
+        for(var plan:List.of(worldPlan,plotPlan))if(plan.reservation()!=null)sides.add(plan.reservation());
+        log.info("[PDD] phase=COMMIT_PROJECT credit={} world={} worldQ={} plot={} plotQ={} missingQ={} jobs={}",credit,worldPlan.status(),worldPlan.amount(),plotPlan.status(),plotPlan.amount(),unregisteredQ,sides.stream().map(Reservation::creditId).toList());
+        if(sides.isEmpty())return;
+        try{
+            Path file=outbox.stage(sides);
+            deliverPair(file,sides);
+        }catch(IOException failure){log.error("[PDD] phase=COMMIT credit={} status=IO_FAILURE checkOutbox=true",credit,failure);}
+    }
+    private void deliverPair(Path file,List<Reservation> sides)throws IOException{
+        boolean complete=true;
+        for(var r:sides){
+            Admission result;
+            try{result=admit(r);}
+            catch(CapacityException full){result=Admission.DEFERRED;}
+            catch(IOException|RuntimeException failure){result=Admission.IO_FAILURE;log.error("[PDD] job={} admission failed",r.creditId(),failure);}
+            if(result==Admission.DEFERRED||result==Admission.IO_FAILURE)complete=false;
+            if(result!=Admission.DUPLICATE||lastTick%100==0)
+                log.info("[PDD] phase=COMMIT job={} result={} sealedQ={} applied=UNKNOWN",r.creditId(),result,r.origins().stream().mapToDouble(WorldCommitCore.Intent::sealedQ).sum());
         }
-        journal.reserve(reservation);
+        if(complete)outbox.finish(file);
+    }
+    private Admission admit(Reservation reservation)throws IOException{
+        var ordered=reservation.origins();String id=reservation.creditId();
+        if(!id.equals(originId(ordered)))throw new IOException("changed source identity");
+        Entry prior=journal.get(id);
+        if(prior!=null){
+            if(!prior.reservation().equals(reservation))throw new IOException("changed source payload");
+            return Admission.DUPLICATE;
+        }
+        if(journal.isArchived(id)){
+            if(!journal.matchesArchivedRetry(reservation))throw new IOException("changed archived source");
+            return Admission.DUPLICATE;
+        }
+        if(reservation.createdGameTick()>server.overworld().getGameTime())return Admission.STALE_TARGET;
+        if(PlotKeyCodec.isPlotStorage(ordered.getFirst().key())?plot==null||plot.faulted():world==null||world.lineageFaulted())return Admission.DEFERRED;
+        var seeds=reservation.seeds();
+        if(!journal.reserve(reservation))return Admission.DUPLICATE;
+        for(var origin:ordered)originJobs.put(origin.applyId(),id);
+        add(journal.get(id),false);
         if(RogTrace.eventSlot(Stage.R11,"STRESS_ROOT_SUMMARY"))RogTrace.detail(Stage.R11,"STRESS_ROOT_SUMMARY","job={} roots={} reservedQ={} source=ORIGINAL_DAMAGE_PLANS seedProvenance=UNAVAILABLE",id,seeds.size(),reservation.reservedQ());
         if(RogTrace.stageEnabled(Stage.R11))for(int i=0;i<ordered.size();i++){
             if(!RogTrace.evidenceSlot(Stage.R11,"STRESS_SOURCE_LINK"))continue;
             var origin=ordered.get(i);RogTrace.detail(Stage.R11,"STRESS_SOURCE_LINK","job={} sourceApplyId={} cell={} materialRevision={} sealedQ={} reservedQ={} policy={}",id,origin.applyId(),origin.key(),origin.materialRevision(),origin.sealedQ(),seeds.get(i).q(),policy.label());
         }
-        if(RogTrace.sample(Stage.R11,"RESERVED"))RogTrace.detail(Stage.R11,"RESERVED","job={} roots={} Q={} created={} deadline={} materialGeneration={}",id,ordered.size(),reservation.reservedQ(),reservation.createdGameTick(),deadline(reservation),materials.generation());
-        for(var origin:ordered)originJobs.put(origin.applyId(),id);
-        add(journal.get(id),false);
+        if(RogTrace.sample(Stage.R11,"RESERVED"))RogTrace.detail(Stage.R11,"RESERVED","job={} roots={} Q={} created={} deadline={} materialGeneration={}",id,ordered.size(),reservation.reservedQ(),reservation.createdGameTick(),deadline(reservation),reservation.materialGeneration());
         if(TRACE&&ordered.size()>8192){ if(RogTrace.legacySlot(LogSelection.Channel.STRESS)) log.info("[PDD-STRESS-LEDGER] phase=LARGE_RESERVED id={} roots={} Q={} deadline={} activeBytes={} decodedBytes={} QReissue=false",
                 id,ordered.size(),reservation.reservedQ(),deadline(reservation),journal.activeBytes(),journal.activeLogicalBytes()); }
-        return true;
+        return Admission.ACCEPTED;
     }
     private static String originId(List<WorldCommitCore.Intent> ordered){
         try{
@@ -312,6 +342,34 @@ public final class StressRuntime {
         if(PlotKeyCodec.isPlotStorage(key)){if(plot!=null)plot.watchStress(key,true);}
         else if(world!=null)world.watchStress(key,true);
     }
+    // Read only the as-yet unseen cell on the current frontier. The existing
+    // replacement listener invalidates changed receivers for replay and CAS.
+    private int cowReads;
+    public boolean beforeBreak(SparseStateKey key){
+        requireThread();
+        Cell c=StressCommitHandoff.cellFor(key);
+        Set<String> nearby=new HashSet<>(watches.getOrDefault(c,Set.of()));
+        for(int sign:new int[]{-1,1}){
+            nearby.addAll(watches.getOrDefault(c.offset(sign,0,0),Set.of()));
+            nearby.addAll(watches.getOrDefault(c.offset(0,sign,0),Set.of()));
+            nearby.addAll(watches.getOrDefault(c.offset(0,0,sign),Set.of()));
+        }
+        for(String id:nearby){
+            Job job=jobs.get(id);
+            if(job==null||job.finished||job.repairing||job.snapshot.containsKey(c))continue;
+            if(cowReads>=QUANTUM)return false;
+            cowReads++;
+            try{
+                Probe probe=readLive(job,c);
+                if(probe.state()==State.UNAVAILABLE)continue;
+                var snapshot=new TreeMap<>(job.snapshot);snapshot.put(c,probe);
+                journal.snapshot(id,snapshot);
+                job.snapshot.put(c,probe);
+            }catch(CapacityException pressure){return false;}
+            catch(IOException failed){faulted=true;log.error("[PDD] phase=COW job={} save failed",id,failed);return false;}
+        }
+        return true;
+    }
     /** Called after actual replacement, including same BlockState reinstall. Own writes are still visible to other jobs. */
     public void replaced(SparseStateKey key){
         Cell cell=StressCommitHandoff.cellFor(key);
@@ -337,7 +395,10 @@ public final class StressRuntime {
         return observation.unsafePhysicsPhase()?State.UNAVAILABLE:State.SOLID;
     }
     private Probe live(Job job,Cell cell){
-        charge();watch(job,cell);
+        charge();return readLive(job,cell);
+    }
+    private Probe readLive(Job job,Cell cell){
+        watch(job,cell);
         var key=StressCommitHandoff.keyFor(cell,"PDD:STRESS_PROBE");
         WorldCommitCore.Observation observation;
         if(PlotKeyCodec.isPlotStorage(key)){
@@ -404,8 +465,11 @@ public final class StressRuntime {
         requireThread();long tick=server.overworld().getGameTime();
         if(faulted||journal.faulted()||tick==lastTick)return;
         if(tick<lastTick){faulted=true;liveClockRollback=true;log.error("[PDD-STRESS-LEDGER] phase=HALT reason=GAME_CLOCK_ROLLBACK");return;}
-        lastTick=tick;used=0;shown=0;archivesThisTick=0;originsThisTick=0;materialLookup.beginTick();
+        lastTick=tick;used=0;cowReads=0;shown=0;archivesThisTick=0;originsThisTick=0;materialLookup.beginTick();
         try{
+            Path retry=outbox.next();
+            if(retry!=null)try{deliverPair(retry,outbox.read(retry));}
+            catch(IOException|RuntimeException invalid){log.error("[PDD] phase=COMMIT_RETRY file={} retained=true",retry,invalid);}
             long generation=MaterialRegistry.generation();
             wakeIndex.wake(tick,generation!=wakeGeneration,order);wakeGeneration=generation;
             int turns=order.size();
@@ -554,7 +618,7 @@ public final class StressRuntime {
                 // Before the last root, no derived plan can exist. Persist its
                 // frozen observations, but do not repeatedly CAS the entire
                 // growing graph. Validate once at the root publication barrier.
-                if(!job.session.rootsExpanded()||r.policy().rootBoundary()&&!job.session.finished()){
+                if(!job.session.rootsExpanded()){
                     if(!job.repairing)journal.snapshot(job.id,job.snapshot);
                     return;
                 }

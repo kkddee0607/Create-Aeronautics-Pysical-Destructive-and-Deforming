@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.physicaldestroydeform'
-version = '0.6.2'
+version = '0.6.2-Fix'
 base { archivesName = 'physical-destroy-deform' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
@@ -80,7 +80,7 @@ jar {
     }
 }
 
-// 0.6.2: verify the live calculation independently of the retired approval modes.
+// 0.6.2-Fix: verify the live calculation independently of the retired approval modes.
 tasks.register('momentumQuietTest', Test) {
     group = 'verification'
     description = 'Momentum calculation and peak regression with diagnostics disabled'
@@ -89,6 +89,8 @@ tasks.register('momentumQuietTest', Test) {
     classpath = sourceSets.test.runtimeClasspath
     systemProperty 'pdd.logs', 'off'
     filter {
+        includeTestsMatching 'com.physicaldestroydeform.collision.FixMomentumTest'
+        includeTestsMatching 'com.physicaldestroydeform.stress.FixCommitTest'
         includeTestsMatching 'com.physicaldestroydeform.collision.MomentumImpactSolverTest'
         includeTestsMatching 'com.physicaldestroydeform.collision.MomentumPeakWindowTest'
         includeTestsMatching 'com.physicaldestroydeform.collision.MomentumContactMathTest'

@@ -139,13 +139,10 @@ public final class WorldCommitService {
         }catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
     /** Called only once for each successful pre-existing ledger Grant; source accounting is unchanged. */
-    public void offer(ContactCreditLedger.Grant grant,MaterialRegistry.Snapshot materials) {
-        offer(grant,materials,new com.physicaldestroydeform.material.TargetMaterials(server,grant.id().pair().dimension(),materials));
-    }
-    public void offer(ContactCreditLedger.Grant grant,MaterialRegistry.Snapshot materials,com.physicaldestroydeform.material.TargetMaterials targetMaterials) {
-        if(!server.isSameThread() || fault || core.ioFault()){
-            rejected++;log.error("[PDD-COMMIT] phase=OFFER reason=SERVER_OR_SAVE_UNSAFE Q={}",grant.issuedQ());return;
-        }
+    public StressRuntime.Projection offer(ContactCreditLedger.Grant grant,MaterialRegistry.Snapshot materials,
+            com.physicaldestroydeform.material.TargetMaterials targetMaterials){
+        if(!server.isSameThread()||stress==null||fault||core.ioFault())
+            return new StressRuntime.Projection(null,StressRuntime.Admission.IO_FAILURE,0);
         try {
             var projected=WorldIntentMapper.projectTargets(grant,materials.generation(),
                     targetMaterials::resolve,key->{
@@ -162,45 +159,15 @@ public final class WorldCommitService {
                 if(!RogTrace.evidenceSlot(RogTrace.Stage.R09,"APPLY_SOURCE"))continue;
                 RogTrace.detail(RogTrace.Stage.R09,"APPLY_SOURCE","credit={} applyId={} owner=WORLD key={} incarnation={} materialRevision={} sealedQ={} authority=PLAN_ONLY",grant.id(),intent.applyId(),intent.key(),intent.expectedIncarnation(),intent.materialRevision(),intent.sealedQ());
             }
-            try{
-                if(stress!=null){
-                    boolean reserved=stress.reserve(projected.world(),materials,damageSettings);
-                    if(VERBOSE&&(!projected.world().isEmpty()||projected.missingIncarnationQ()>0||projected.rejectedQ()>0))
-                        { if(RogTrace.legacySlot(LogSelection.Channel.COMMIT)) log.info("[PDD-COMMIT] phase=RESERVED credit={} worldIntents={} QWorld={} queued={} reserved={} materialGeneration={} QPlotDeferred={} QMissingMaterial={} QInvalidOwner={} QMissingWorldOrQuarantine={} QUnusedSource={} handoff=BOUNDED_STRESS_SPOOL",
-                                grant.id(),projected.world().size(),projected.world().stream().mapToDouble(WorldCommitCore.Intent::sealedQ).sum(),core.queued(),reserved,materials.generation(),projected.plotQ(),projected.missingMaterialQ(),projected.rejectedQ(),projected.missingIncarnationQ(),grant.unused()); }
-                    return;
-                }
-            }catch(StressReservationJournal.CapacityException pressure){
-                rejected++;log.warn("[PDD-STRESS-LEDGER] phase=ADMISSION_REJECT owner=WORLD reason={} credit={} roots={} QUnused={} QReissue=false",pressure.getMessage(),grant.id(),projected.world().size(),projected.world().stream().mapToDouble(WorldCommitCore.Intent::sealedQ).sum());return;
-            }
-            int count=0;
-            for(var intent:MoveRuntime.reverseOrder(projected.world())) {
-                var status=core.submit(intent,server.getTickCount(),server.overworld().getGameTime());
-                if(status.result()==WorldCommitCore.Outcome.DEFERRED) {
-                    Cell cell=new Cell(intent.key());
-                    watched.add(cell);
-                    pendingCells.merge(cell,1,Integer::sum);
-                    accepted++;count++;
-                } else {
-                    rejected++;
-                    log.warn("[PDD-COMMIT] phase=QUEUE id={} result={} reason={} key={}",
-                            intent.applyId(),status.result(),status.reason(),intent.key());
-                }
-            }
-            if(VERBOSE && (count>0 || projected.missingIncarnationQ()>0 || projected.rejectedQ()>0))
-                { if(RogTrace.legacySlot(LogSelection.Channel.COMMIT)) log.info("[PDD-COMMIT] phase=OFFER credit={} materialGeneration={} worldIntents={} " +
-                                "QWorld={} QPlotDeferred={} QMissingMaterial={} QInvalidOwner={} " +
-                                "QMissingWorldOrQuarantine={} QUnusedSource={} queue={}",
-                        grant.id(),materials.generation(),count,
-                        projected.world().stream().mapToDouble(WorldCommitCore.Intent::sealedQ).sum(),
-                        projected.plotQ(),projected.missingMaterialQ(),projected.rejectedQ(),
-                        projected.missingIncarnationQ(),grant.unused(),core.queued()); }
-        }catch(IOException|RuntimeException unexpected){
-            rejected++;log.error("[PDD-COMMIT] phase=OFFER reason=INVALID_PLAN credit={} Q={} " +
-                    "effect=NOT_COMMITTED",grant.id(),grant.issuedQ(),unexpected);
+            return stress.prepare(projected.world(),materials,damageSettings,
+                    projected.missingMaterialQ()+projected.missingIncarnationQ()+projected.rejectedQ());
+        }catch(RuntimeException failed){
+            rejected++;log.error("[PDD] phase=OFFER side=world credit={}",grant.id(),failed);
+            return new StressRuntime.Projection(null,StressRuntime.Admission.UNRESOLVED,0);
         }
     }
     public void tick(long tick){
+        if(tick%100==0)log.info("[PDD] phase=APPLIED owner=WORLD {}",core.appliedTotals());
         if(fault || core.ioFault()) {
             if(tick-lastSummaryTick>=100){lastSummaryTick=tick;log.error("[PDD-SAVE] status=HALTED reason=IO_FAULT required=OPERATOR_INTERVENTION");}
             return;
@@ -270,7 +237,7 @@ public final class WorldCommitService {
                 var receipt=result.receipt();
                 if(result.result()==WorldCommitCore.Outcome.QUARANTINED)log.warn("[PDD-COMMIT] owner=WORLD status=QUARANTINED id={} reason={}",receipt==null?"NONE":receipt.id(),result.reason());
                 if(RogTrace.legacySlot(receipt!=null&&receipt.id().startsWith("STRESS:")?LogSelection.Channel.STRESS:LogSelection.Channel.COMMIT)){
-                    var damage=receipt==null?null:journal.get(receipt.key());
+                    WorldReceiptJournal.State damage=receipt==null?null:journal.get(receipt.key());
                     log.info(receipt!=null&&receipt.id().startsWith("STRESS:")?"[PDD-STRESS-APPLY] phase=RESULT result={} reason={} id={} key={} damageU16={} remainderU8={} materialGeneration={} receiptStatus={} walBytes={}":"[PDD-COMMIT] phase=RESULT result={} reason={} id={} " +
                                 "key={} damageU16={} remainderU8={} materialGeneration={} " +
                                 "receiptStatus={} walBytes={}",
@@ -430,6 +397,7 @@ public final class WorldCommitService {
     void endOwnBreak(){ownBreak=null;}
     public void attachStress(StressRuntime runtime){
         stress=runtime;
+        core.setBeforeBreak(runtime::beforeBreak);
     }
     public int cancelRecoveredArchivedStress(long startupTick,long ttl,
             java.util.function.Predicate<WorldCommitCore.Intent> archived)throws IOException {

@@ -26,7 +26,7 @@ import java.util.function.Function;
 public final class ContactCreditLedger {
     public static final String LEGACY_ALGORITHM_REVISION = "PDD-IDS-1.0.7/0.4.1-spreadFix-MULTIFACE-70-30";
     public static final String PREVIOUS_ALGORITHM_REVISION = "PDD-IDS-1.0.9/0.6.1-CONTACT-ELASTIC-CHAIN";
-    public static final String ALGORITHM_REVISION = "PDD-IDS-1.0.20/0.6.2-MOMENTUM-F-FIRST";
+    public static final String ALGORITHM_REVISION = "PDD-IDS-1.0.13/0.6.2-Fix-MOMENTUM-F-FIRST";
     // Bounded but large enough for a 100x100 fully verified planar contact patch.
     public static final int MAX_TARGETS_PER_SIDE = 16_384;
     public static final int MAX_REGIONS = 2 * MAX_TARGETS_PER_SIDE;
@@ -45,10 +45,12 @@ public final class ContactCreditLedger {
     /** One source observation. A singleton may retain its exhaustive opposite
      * candidate set without claiming an exact block correspondence. */
     public record Region(GameImpactCredit.Target a, GameImpactCredit.Target b,
-                         List<GameImpactCredit.Target> opposingCandidates,boolean ownerLocalPatch) {
+                         List<GameImpactCredit.Target> opposingCandidates,boolean ownerLocalPatch,double weightA,double weightB) {
+        public Region(GameImpactCredit.Target a,GameImpactCredit.Target b,List<GameImpactCredit.Target> opp,boolean patch){this(a,b,opp,patch,1,1);}
         public Region(GameImpactCredit.Target a,GameImpactCredit.Target b){this(a,b,List.of(),false);}
         public Region(GameImpactCredit.Target a,GameImpactCredit.Target b,List<GameImpactCredit.Target> opposingCandidates){this(a,b,opposingCandidates,false);}
         public Region {
+            if(!Double.isFinite(weightA)||!Double.isFinite(weightB)||weightA<0||weightB<0)throw new IllegalArgumentException("invalid area");
             if (a == null && b == null) throw new IllegalArgumentException("empty contact region");
             if(ownerLocalPatch&&a!=null&&b!=null)throw new IllegalArgumentException("game patch is not an exact native pair");
             Objects.requireNonNull(opposingCandidates);
@@ -514,18 +516,23 @@ public final class ContactCreditLedger {
         if(!Double.isFinite(sideF)||sideF<0)throw new IllegalArgumentException("invalid contact F");
         var opponents=new HashMap<GameImpactCredit.Target,Set<List<GameImpactCredit.Target>>>();
         var patchSeeds=new HashSet<GameImpactCredit.Target>();
+        var weights=new HashMap<GameImpactCredit.Target,Double>();
         for(var region:evidence){
             var self=onA?region.a():region.b();var other=onA?region.b():region.a();
             if(self==null)continue;
+            weights.put(self,onA?region.weightA():region.weightB());
             if(region.ownerLocalPatch())patchSeeds.add(self);
             opponents.computeIfAbsent(self,k->new HashSet<>()).add(other==null?region.opposingCandidates():List.of(other));
         }
         var effective=new HashMap<GameImpactCredit.Target,Double>();
         Map<GameImpactCredit.Target,Map<ForcePropagation.Orientation,Double>> components=regionalDirections==null?null:new HashMap<>();
-        double split=seeds.isEmpty()?0:sideF/(seeds.size()+reserved);
-        double contactDamped=0,unresolved=seeds.isEmpty()?sideF:split*reserved,forwardF=0;
+        double total=seeds.stream().mapToDouble(seed->weights.getOrDefault(seed,1d)).sum();
+        double unit=seeds.isEmpty()?0:sideF/(seeds.size()+reserved);
+        double contactDamped=0,unresolved=seeds.isEmpty()?sideF:unit*reserved,forwardF=0;
         int exact=0,consensus=0,patchConsensus=0,withheld=0,missingMaterial=0,mixedMaterial=0,unproved=0;
+        if(!seeds.isEmpty()&&!(total>0))throw new IllegalArgumentException("zero area");
         for(var seed:seeds){
+            double split=unit*seeds.size()*weights.getOrDefault(seed,1d)/total;
             var candidates=opponents.get(seed);
             if(candidates==null||candidates.isEmpty()){
                 unresolved+=split;withheld++;unproved++;if(RogTrace.sample(Stage.R06,"CONTACT_UNPROVED"))RogTrace.detail(Stage.R06,"CONTACT_UNPROVED","seed={} owner={} withheldF={} sideF={} seeds={}",seed,owner,split,sideF,seeds.size());continue;
@@ -567,7 +574,7 @@ public final class ContactCreditLedger {
         double tolerance=Math.max(1e-7,sideF*1e-7);
         if(!Double.isFinite(forwardF)||Math.abs(sideF-forwardF-contactDamped-unresolved)>tolerance)
             throw new IllegalStateException("direct contact F ledger mismatch");
-        if(seedAudits!=null)seedAudits.add(new SeedAudit(owner,seeds,effective,split,sideF,reserved,unresolved,contactDamped,exact,consensus,patchConsensus,withheld,missingMaterial,mixedMaterial,unproved));
+        if(seedAudits!=null)seedAudits.add(new SeedAudit(owner,seeds,effective,unit,sideF,reserved,unresolved,contactDamped,exact,consensus,patchConsensus,withheld,missingMaterial,mixedMaterial,unproved));
         var plan=ForcePropagation.planComponents(owner,effective,neighbors,materials,forces,damage,direction,trace,crossOwner,components);
         if(Math.abs(plan.inputF()-forwardF)>tolerance)throw new IllegalStateException("seed F budget mismatch");
         return new ForcePropagation.Result(plan.shares(),sideF,plan.assignedF(),plan.dampedF(),

@@ -56,4 +56,46 @@ public abstract class RapierCollisionTelemetryMixin {
         }
         return original;
     }
+
+    @Inject(method="applyImpulse",at=@At("HEAD"),remap=false,require=1)
+    private void pdd$applyImpulseHEAD(dev.ryanhcode.sable.api.physics.PhysicsPipelineBody body,
+            org.joml.Vector3dc a,org.joml.Vector3dc b,CallbackInfo ci){
+        com.physicaldestroydeform.collision.ImpulseObserver.sample(
+                (dev.ryanhcode.sable.api.physics.PhysicsPipeline)(Object)this,body,true);
+    }
+
+    @Inject(method="applyLinearAndAngularImpulse",at=@At("HEAD"),remap=false,require=1)
+    private void pdd$applyLinearAndAngularImpulseHEAD(dev.ryanhcode.sable.api.physics.PhysicsPipelineBody body,
+            org.joml.Vector3dc a,org.joml.Vector3dc b,boolean wake,CallbackInfo ci){
+        com.physicaldestroydeform.collision.ImpulseObserver.sample(
+                (dev.ryanhcode.sable.api.physics.PhysicsPipeline)(Object)this,body,true);
+    }
+
+    @Inject(method="addLinearAndAngularVelocity",at=@At("HEAD"),remap=false,require=1)
+    private void pdd$addLinearAndAngularVelocityHEAD(dev.ryanhcode.sable.api.physics.PhysicsPipelineBody body,
+            org.joml.Vector3dc a,org.joml.Vector3dc b,CallbackInfo ci){
+        com.physicaldestroydeform.collision.ImpulseObserver.sample(
+                (dev.ryanhcode.sable.api.physics.PhysicsPipeline)(Object)this,body,true);
+    }
+
+    @Inject(method="applyImpulse",at=@At("RETURN"),remap=false,require=1)
+    private void pdd$applyImpulseRETURN(dev.ryanhcode.sable.api.physics.PhysicsPipelineBody body,
+            org.joml.Vector3dc a,org.joml.Vector3dc b,CallbackInfo ci){
+        com.physicaldestroydeform.collision.ImpulseObserver.sample(
+                (dev.ryanhcode.sable.api.physics.PhysicsPipeline)(Object)this,body,false);
+    }
+
+    @Inject(method="applyLinearAndAngularImpulse",at=@At("RETURN"),remap=false,require=1)
+    private void pdd$applyLinearAndAngularImpulseRETURN(dev.ryanhcode.sable.api.physics.PhysicsPipelineBody body,
+            org.joml.Vector3dc a,org.joml.Vector3dc b,boolean wake,CallbackInfo ci){
+        com.physicaldestroydeform.collision.ImpulseObserver.sample(
+                (dev.ryanhcode.sable.api.physics.PhysicsPipeline)(Object)this,body,false);
+    }
+
+    @Inject(method="addLinearAndAngularVelocity",at=@At("RETURN"),remap=false,require=1)
+    private void pdd$addLinearAndAngularVelocityRETURN(dev.ryanhcode.sable.api.physics.PhysicsPipelineBody body,
+            org.joml.Vector3dc a,org.joml.Vector3dc b,CallbackInfo ci){
+        com.physicaldestroydeform.collision.ImpulseObserver.sample(
+                (dev.ryanhcode.sable.api.physics.PhysicsPipeline)(Object)this,body,false);
+    }
 }

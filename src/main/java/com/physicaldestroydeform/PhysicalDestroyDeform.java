@@ -41,7 +41,7 @@ import org.slf4j.LoggerFactory;
 @Mod(PhysicalDestroyDeform.MOD_ID)
 public final class PhysicalDestroyDeform {
     public static final String MOD_ID = "physical_destroy_deform";
-    public static final String BUILD_VERSION = "0.6.2";
+    public static final String BUILD_VERSION = "0.6.2-Fix";
     private static final Logger LOGGER = LoggerFactory.getLogger(PhysicalDestroyDeform.class);
     private final AcceptanceReport acceptanceReport = new AcceptanceReport();
     private final MomentumRuntimeBridge bridge = new MomentumRuntimeBridge();
@@ -85,7 +85,7 @@ public final class PhysicalDestroyDeform {
         if(catwalk!=null){ if(RogTrace.legacySlot(LogSelection.Channel.COPYCAT)) LOGGER.info("[PDD-COPYCAT] phase=REGISTRY id={} blockRegistered={} itemRegistered={} authority=NONE",
                 catwalk,net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(catwalk),net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(catwalk)); }
         LOGGER.info("[PDD-LOGS] phase=START {}",LogSelection.startupReport());
-        bridge.startSession(LOGGER);
+        bridge.startSession(event.getServer(),LOGGER);
         try {
             worldCommit=new WorldCommitService(event.getServer(),
                     com.physicaldestroydeform.DamageModel.Settings.fromSystemProperties(),LOGGER);
@@ -110,9 +110,10 @@ public final class PhysicalDestroyDeform {
         LineageRecovery.start(worldCommit,plotCommit,event.getServer());
         try {
             stress=new StressRuntime(event.getServer(),worldCommit,plotCommit,LOGGER);
+            bridge.setStress(stress);
         }catch(java.io.IOException|RuntimeException unsafeStressJournal){
             // Do not execute pending origins without their reservation hold/recovery contract.
-            bridge.setWorldCommitService(null);bridge.setPlotCommitService(null);
+            bridge.setStress(null);bridge.setWorldCommitService(null);bridge.setPlotCommitService(null);
             LineageRecovery.clear();
             cleanup("world",()->{if(worldCommit!=null)try{worldCommit.stop();}finally{worldCommit=null;}});
             cleanup("plot",()->{if(plotCommit!=null)try{plotCommit.stop();}finally{plotCommit=null;}});
@@ -120,7 +121,7 @@ public final class PhysicalDestroyDeform {
             WorldBlockMutationTracker.attachPlot(null);
             LOGGER.error("[PDD-STRESS-LEDGER] phase=START status=HALTED reason=JOURNAL_INIT_FAILED mutations=OFF",unsafeStressJournal);
         }
-        LOGGER.info("[PDD-0.6.2] phase=START revision={} source=STEP_MOMENTUM_ESTIMATE worldMutation={} plotMutation={}",BUILD_VERSION,
+        LOGGER.info("[PDD-0.6.2-Fix] phase=START revision={} source=STEP_MOMENTUM_ESTIMATE worldMutation={} plotMutation={}",BUILD_VERSION,
                 worldCommit==null?"DISABLED":"WORLD_STATIC_ONLY",plotCommit==null?"DISABLED":"SABLE_PLOT");
     }
     /** Operator log marker, permission 2. Records current momentum counters. */
@@ -179,7 +180,7 @@ public final class PhysicalDestroyDeform {
         if(worldCommit!=null)worldCommit.lineageFault(failure);
         if(plotCommit!=null)plotCommit.lineageFault(failure);
         LineageRecovery.clear();
-        bridge.setWorldCommitService(null);bridge.setPlotCommitService(null);
+        bridge.setStress(null);bridge.setWorldCommitService(null);bridge.setPlotCommitService(null);
         WorldBlockMutationTracker.attach(null);WorldBlockMutationTracker.attachPlot(null);
         LOGGER.error("[PDD-SESSION] phase=HALT mutations=OFF reason=COMMIT_FAULT wal=RETAINED",failure);
     }

@@ -11,7 +11,7 @@ bridge=read(main/'collision/MomentumRuntimeBridge.java');mix=read(main/'mixin/Sa
 focused=re.findall(r"includeTestsMatching '([\w.]+)'",gradle)
 ids=r/'docs/PDD-1.0.13-Integrated-Design-Specification.md'
 checks={
- 'metadata': 'version="0.6.2"' in mod and "version = '0.6.2'" in gradle and 'BUILD_VERSION = "0.6.2"' in core,
+ 'metadata': 'version="0.6.2-Fix"' in mod and "version = '0.6.2-Fix'" in gradle and 'BUILD_VERSION = "0.6.2-Fix"' in core,
  'entrypoint': 'new MomentumRuntimeBridge()' in core and 'RealFixRuntimeBridge' not in core,
  'old runtime not in production': not (main/'collision/RealFixRuntimeBridge.java').exists(),
  'one original solver call': mix.count('original.call(pipeline,dt)')==1 and 'MomentumStepCapture.before(system,pipeline,dt)' in mix and 'MomentumStepCapture.after(system,pipeline,before)' in mix,
@@ -19,7 +19,7 @@ checks={
  'actual commit wiring': all(s in bridge for s in ['ledger.issueContactSeeds(', 'worldCommit.offer(grant,materials,targets)', 'plotCommit.offer(grant,materials,targets)']),
  'mixin present': 'SableStepSnapshotMixin' in json.loads(read(r/'src/main/resources/pdd.mixins.json'))['mixins'],
  'focused test sources': bool(focused) and len(focused)==len(set(focused)) and all((r/'src/test/java'/Path(x.replace('.','/')+'.java')).is_file() for x in focused),
- 'release README': read(r/'README.md').startswith('# PDD 0.6.2') and 'physical-destroy-deform-0.6.2.jar' in read(r/'README.md'),
+ 'release README': read(r/'README.md').startswith('# PDD 0.6.2-Fix') and 'physical-destroy-deform-0.6.2-Fix.jar' in read(r/'README.md'),
 }
 # Deleted approval symbols must not survive in live code or test fixtures.
 java_sources=list((r/'src').rglob('*.java'))
@@ -32,7 +32,16 @@ checks['stress journal v7']='VERSION=7;' in read(main/'stress/StressReservationJ
 checks['current IDS']=ids.is_file() and read(ids).startswith('# PDD 통합 설계서 1.0.13\n') and ids.relative_to(r).as_posix() in read(r/'README.md')
 retired_tests={Path(x).name for x in read(r/'scripts/retired-test-suites.txt').splitlines() if x.strip()}
 checks['retired test suites absent']=not any(p.name in retired_tests for p in (r/'src/test/java').rglob('*.java'))
-for k,v in checks.items():print(('PASS' if v else 'FAIL'),k)
+
 files=list((r/'src/test/java').rglob('*.java'))
+EXPECTED_TESTS=837
+checks['declaration inventory']=len(files)==131 and sum(len(re.findall(r'@Test\b',read(p))) for p in files)==EXPECTED_TESTS
+checks['focused Fix suites']=len(focused)==10 and all(any(x.endswith(name) for x in focused) for name in ('FixCommitTest','FixMomentumTest'))
+checks['Fix case ids']=sorted(re.findall(r'@Test\s+void t(\d\d)',"".join(read(p) for p in files if p.name in ('FixCommitTest.java','FixMomentumTest.java'))))==[f'{i:02}' for i in range(1,36)]
+checks['paired admission']='stress.submitPair(' in bridge and 'outbox.stage(sides)' in read(main/'stress/StressRuntime.java')
+checks['support projection']='SupportSolver.solve(' in bridge and 'raw-base' in bridge
+checks['peak retention']='now-pending.captureTick()>1' not in bridge and 'scene.peak.clearUnsealed()' not in bridge
+checks['early root publication']='rootBoundary()&&!job.session.finished()' not in read(main/'stress/StressRuntime.java')
+for k,v in checks.items():print(('PASS' if v else 'FAIL'),k)
 print('JUnit @Test declarations (inventory, not executed):',sum(len(re.findall(r'@Test\b',read(p))) for p in files),'files:',len(files))
 if not all(checks.values()):sys.exit(1)

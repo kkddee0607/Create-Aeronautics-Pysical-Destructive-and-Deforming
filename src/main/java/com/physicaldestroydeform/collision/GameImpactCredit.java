@@ -5,7 +5,7 @@ import java.util.Objects;
 /** Immutable owner identity and game budget conversion. No contact approval state. */
 public final class GameImpactCredit {
     private GameImpactCredit() {}
-    public static final String POLICY_REVISION="PDD-IDS-1.0.20/0.6.2-MOMENTUM";
+    public static final String POLICY_REVISION="PDD-IDS-1.0.13/0.6.2-Fix-MOMENTUM";
     public static final double MAX_GAME_F=40_000_000d;
     public static final int MAX_NODES_PER_SIDE=32768;
     public record Settings(double forceEnter,double forceFloor,double forceGain,double maxGroupQ) {
